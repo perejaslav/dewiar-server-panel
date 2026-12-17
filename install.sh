@@ -6,7 +6,7 @@
 #   bash install.sh --uninstall удалить панель (сайты, их файлы, базы и сертификаты остаются)
 set -euo pipefail
 # Если какой-то шаг завершился ошибкой, говорим об этом прямо: раньше установка обрывалась без объяснений.
-trap 'rc=$?; echo >&2; echo "Установка прервана: шаг завершился ошибкой (строка $LINENO, код $rc)." >&2; echo "Панель могла установиться не полностью. Запустите установку ещё раз: она продолжит с того же места и пароль не потеряется." >&2; echo "Если ошибка повторяется, пришлите автору текст выше: https://github.com/dwr-git/dewiar-server-panel" >&2' ERR
+trap 'rc=$?; echo >&2; echo "Установка прервана: шаг завершился ошибкой (строка $LINENO, код $rc)." >&2; echo "Панель могла установиться не полностью. Запустите установку ещё раз: она продолжит с того же места и пароль не потеряется." >&2; echo "Если ошибка повторяется, пришлите автору текст выше: https://github.com/perejaslav/dewiar-server-panel" >&2' ERR
 
 [ "$(id -u)" = "0" ] || { echo "Запустите от root: sudo bash install.sh"; exit 1; }
 SRC="$(cd "$(dirname "$0")" && pwd)"
@@ -47,7 +47,7 @@ if [ "$MODE" = "--uninstall" ]; then
   rm -f /etc/sudoers.d/dewiar-panel /usr/local/sbin/dewiar-helper /usr/local/sbin/dewiar-panel
   rm -rf /opt/dewiar-panel /usr/local/lib/dewiar-panel
   echo "Панель удалена. Сайты работают как раньше."
-  echo "Поставить снова: curl -fsSL https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/get.sh | bash — настройки и сайты подхватятся."
+  echo "Поставить снова: curl -fsSL https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/get.sh | bash — настройки и сайты подхватятся."
   echo "Исходники установщика остались в /usr/local/src/dewiar-panel, настройки — в /etc/dewiar-panel. Удаляйте их вручную, только если панель больше не нужна:"
   echo "сертификаты сайтов, созданных в панели, лежат в /etc/dewiar-panel/ssl, и без них эти сайты перестанут открываться по HTTPS."
   exit 0
@@ -248,7 +248,7 @@ chown root:"$PUSER" "$ETC/config.php" "$ETC/listen"; chmod 640 "$ETC/config.php"
 # Команда dewiar-panel для терминала
 cat > /usr/local/sbin/dewiar-panel <<'CLI'
 #!/bin/sh
-REPO="dwr-git/dewiar-server-panel"
+REPO="perejaslav/dewiar-server-panel"
 SRC="/usr/local/src/dewiar-panel"
 case "${1:-}" in
   update)   curl -fsSL "https://raw.githubusercontent.com/$REPO/main/get.sh" | bash ;;

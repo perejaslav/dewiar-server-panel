@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Dewiar Server Panel — установка и обновление одной командой:
-#   curl -fsSL https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/get.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/get.sh | bash
 set -euo pipefail
 
-REPO="dwr-git/dewiar-server-panel"
+REPO="perejaslav/dewiar-server-panel"
 SRC="/usr/local/src/dewiar-panel"
 
 [ "$(id -u)" = "0" ] || { echo "Запустите от root (например: sudo -i, затем повторите команду)."; exit 1; }

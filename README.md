@@ -7,7 +7,7 @@
 Ничего переносить не нужно.
 
 ```
-curl -fsSL https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/get.sh | bash
+curl -fsSL https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/get.sh | bash
 ```
 
 Через минуту установщик покажет адрес, логин и пароль. Дальше вся работа идёт в браузере.
@@ -63,7 +63,7 @@ curl -fsSL https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/ge
 - **Ежедневная сводка.** Раз в день в Telegram: происшествия за сутки, истекающие сертификаты и прогноз, через сколько дней закончится место на диске.
 - **«Объяснить с ИИ».** Под любой ошибкой: помощник объясняет простыми словами, что это значит и что сделать.
 
-ИИ в панели читает и советует. Всё, что меняет сервер, выполняется только с вашего согласия.
+По умолчанию ИИ-помощник запрашивает подтверждение перед изменениями. В режиме `full`, который администратор отдельно включает в конкретном диалоге, помощник выполняет команды без промежуточных подтверждений.
 
 ## Зачем она нужна
 
@@ -78,7 +78,7 @@ curl -fsSL https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/ge
 2. Выполните команду:
 
    ```
-   curl -fsSL https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/get.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/get.sh | bash
    ```
 
 3. Откройте в браузере адрес, который покажет установщик, и войдите с показанными логином и паролем.
@@ -99,6 +99,48 @@ curl -fsSL https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/ge
 
 Подробная инструкция: [Ustanovka.pdf](Ustanovka.pdf).
 
+## Установка форка и полная автономность
+
+Этот репозиторий — форк DEWIAR с режимом полной автономности ИИ-помощника. Установщик, проверка обновлений и команда `dewiar-panel update` настроены на этот репозиторий (`perejaslav/dewiar-server-panel`), а не на официальный upstream.
+
+### Новая установка или переход с официального upstream
+
+На сервере с Linux и systemd войдите по SSH под `root` и выполните:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/get.sh | bash
+```
+
+Если оригинальная DEWIAR уже установлена, это обновление на месте, а не удаление и повторная установка: каталоги сайтов, базы данных, настройки панели и учётные данные сохраняются. Перед обновлением всё равно сделайте резервную копию сервера и панели. После перехода команда `dewiar-panel update` будет получать обновления из этого форка.
+
+### Патч для уже работающей оригинальной DEWIAR 0.57.0
+
+Если нужно внести только изменения автономности без запуска установщика, в репозитории лежит отдельный патч:
+
+- [`patches/dewiar-full-autonomy-0.57.0.patch`](patches/dewiar-full-autonomy-0.57.0.patch) — изменения шести файлов приложения и root-помощника;
+- [`patches/SHA256SUMS`](patches/SHA256SUMS) — контрольные суммы;
+- [`patches/dewiar-full-autonomy-0.57.0-README.txt`](patches/dewiar-full-autonomy-0.57.0-README.txt) — подробная процедура проверки, резервного копирования, применения, проверки результата и полного отката.
+
+Скачать комплект на сервер можно так:
+
+```bash
+mkdir -p /root/dewiar-autonomy-patch
+cd /root/dewiar-autonomy-patch
+for f in dewiar-full-autonomy-0.57.0.patch dewiar-full-autonomy-0.57.0-README.txt SHA256SUMS; do
+  curl -fLO "https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/patches/$f"
+done
+sha256sum -c SHA256SUMS
+less dewiar-full-autonomy-0.57.0-README.txt
+```
+
+**Ограничение совместимости:** этот патч предназначен только для чистой оригинальной DEWIAR 0.57.0 на базовом коммите `066a4b316502f6642e39a06b9d6bc1806d290587`. Инструкция проверяет SHA-1 всех 12 целевых файлов — рабочие файлы панели, root-помощник и копию исходников. Если версия, хотя бы один файл или путь не совпадает, остановитесь: не пытайтесь накладывать патч частично. Сначала выясните причину и подготовьте комплект под фактическую версию.
+
+Патч не удаляет HUB, не меняет лицензию, настройки, сайты или базы данных. Он изменяет только шесть файлов приложения и их копии в установочных путях. Резервная копия всех 12 файлов создаётся до замены. Не удаляйте её до окончания проверки.
+
+После применения проверьте PHP и JavaScript, выполните `php tools/check.php` в исходниках, убедитесь, что `dewiar-panel.service` активна, затем проверьте помощника в браузере. Для возврата к исходной версии восстановите все 12 файлов из созданной резервной копии по инструкции из комплекта; выборочный откат отдельных файлов не используйте.
+
+Если патч применён напрямую к оригинальной установке, её старая команда обновления всё ещё может вести на официальный upstream. Чтобы переключить дальнейшие обновления на этот форк, выполните приведённую выше команду `get.sh`: она обновит панель на месте и установит updater, который отслеживает этот репозиторий. Не запускайте старый upstream-updater — он заменит файлы форка оригинальной версией.
+
 ## ИИ-помощник
 
 Спрашивайте и поручайте обычными словами: «почему сайт отдаёт 502», «что занимает место»,
@@ -107,21 +149,14 @@ curl -fsSL https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/ge
 
 ![ИИ-помощник выполняет команды и ждёт подтверждения](docs/ai.png)
 
-- **Чтение — сам, изменения — с вашего согласия.** Команды, которые только читают состояние сервера,
-  выполняются сразу. Всё, что меняет сервер, обращается в интернет или читает файлы с паролями,
-  ждёт кнопки «Выполнить». Команда видна целиком до запуска, опасные отмечены красным.
-- **Любой поставщик ИИ.** Вставьте ключ: Anthropic, OpenAI, Google, DeepSeek, Groq, xAI и OpenRouter
-  определяются по виду ключа, список моделей загружается сам. Mistral, OpenCode Zen и OpenCode Go выбираются в списке. Свой сервер подключается в формате OpenAI или Anthropic. Можно держать несколько подключений: если основной ключ не приняли или на счёте кончились деньги, помощник сам переходит на запасное.
-- **Своя модель в локальной сети.** Любой сервер с интерфейсом OpenAI: vLLM, Ollama, LM Studio.
-  Данные при этом не покидают вашу сеть.
-- **Прокси** HTTP или SOCKS5, если поставщик недоступен с адреса сервера. Через него же панель при
-  необходимости связывается с dewiar.pro и отправляет оповещения в Telegram.
-- **Файлы и снимки экрана.** К сообщению прикрепляются изображения, PDF, Word и текстовые файлы;
-  снимок экрана вставляется из буфера обмена.
-- **Секреты остаются на сервере.** Ключ API хранится в файле, доступном только root. Пароли, токены
-  и ключи в выводе команд скрываются до отправки поставщику. Каждая команда пишется в журнал.
-- **Доступ к серверу включается отдельно**, паролем администратора панели или командой в терминале.
-
+- **Два режима работы.** `off` — обычные правила панели: команды чтения выполняются по разрешённым правилам, а изменения, опасные действия и чтение секретов требуют подтверждения. `full` — полная автономность в выбранном диалоге: после проверки пароля помощник выполняет команды без промежуточных подтверждений.
+- **Автономность ограничена диалогом.** Новые диалоги начинают с `off`; состояние `full` хранится на сервере только для выбранного диалога и переживает перезагрузку страницы. Отключение не требует пароля.
+- **Секреты в режиме full.** Вывод команд передаётся модели без маскирования и сохраняется в истории диалога. Значит, содержимое секретных файлов может уйти выбранному поставщику ИИ. В системные журналы необработанные секреты не записываются: команды маскируются.
+- **Любой поставщик ИИ.** Вставьте ключ: Anthropic, OpenAI, Google, DeepSeek, Groq, xAI и OpenRouter определяются по виду ключа, список моделей загружается сам. Mistral, OpenCode Zen и OpenCode Go выбираются в списке. Свой сервер подключается в формате OpenAI или Anthropic. Можно держать несколько подключений: если основной ключ не приняли или на счёте кончились деньги, помощник сам переходит на запасное.
+- **Своя модель в локальной сети.** Любой сервер с интерфейсом OpenAI: vLLM, Ollama, LM Studio. При корректно настроенной локальной модели данные не покидают вашу сеть.
+- **Прокси** HTTP или SOCKS5, если поставщик недоступен с адреса сервера.
+- **Файлы и снимки экрана.** К сообщению прикрепляются изображения, PDF, Word и текстовые файлы; снимок экрана вставляется из буфера обмена.
+- **Доступ к выполнению команд включается отдельно** администратором панели. Полная автономность `full` дополнительно включается паролем в каждом нужном диалоге.
 ![Подключение поставщика ИИ](docs/ai-setup.png)
 
 ИИ-помощник входит в лицензию. Панель получает её сама при первом запуске, см. ниже.
@@ -181,7 +216,7 @@ curl -fsSL https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/ge
 | Раздел | Что умеет |
 |---|---|
 | **ИИ-виджет для сайтов** | Помощник на вашем сайте: отвечает посетителям по страницам сайта и вашим материалам. Сканирование сайта, лимиты, список вопросов. Отдельная служба без доступа к серверу |
-| **ИИ-помощник** | Вопросы и поручения обычными словами. Помощник сам смотрит журналы, службы и настройки; всё, что меняет сервер, выполняется только после вашего подтверждения. К сообщению можно прикрепить снимок экрана, фото, PDF, Word или текстовый файл. Ключ любого поставщика (Anthropic, OpenAI, Google, DeepSeek, Groq, xAI, OpenRouter, Mistral) или своя модель в локальной сети (vLLM, Ollama), прокси |
+| **ИИ-помощник** | Вопросы и поручения обычными словами. Помощник сам смотрит журналы, службы и настройки; по умолчанию изменения требуют подтверждения; в режиме `full` помощник выполняет команды без промежуточных запросов в выбранном диалоге. К сообщению можно прикрепить снимок экрана, фото, PDF, Word или текстовый файл. Ключ любого поставщика (Anthropic, OpenAI, Google, DeepSeek, Groq, xAI, OpenRouter, Mistral) или своя модель в локальной сети (vLLM, Ollama), прокси |
 | **Сайты** | Витрина: плитка со снимком на каждый сайт из действующей конфигурации nginx, включая созданные в FASTPANEL. Снимки делает сам сервер, браузер для них ставится кнопкой. У каждого сайта своя страница: сертификат, обработчик, каталог, доступность, посещения за сутки |
 | **SSL** | Выпуск и автопродление Let's Encrypt, wildcard-сертификаты через TXT-записи в DNS. Общий сертификат на несколько сайтов (например, `*.example.com` на все поддомены) панель находит сама и продлевает один раз для всех |
 | **Аналитика** | Посещаемость по журналам nginx: запросы, посетители, трафик, ошибки, популярные страницы, источники. Без счётчиков и сторонних сервисов |
@@ -321,9 +356,7 @@ Google Диск, веб-почта.
 - ИИ-виджет выключен, пока вы не включите его для сайта. После включения выбранному поставщику ИИ уходят
   вопрос посетителя и найденные фрагменты страниц сайта; со своей моделью в локальной сети наружу не
   уходит ничего. Служба виджета получает копию ключа ИИ и работает от пользователя без прав.
-- ИИ-помощник выключен, пока вы не вставите ключ поставщика. После подключения выбранному поставщику
-  уходят ваши вопросы, прикреплённые файлы и вывод выполненных команд; пароли, токены и ключи из вывода
-  вырезаются. Со своей моделью в локальной сети данные сеть не покидают.
+- ИИ-помощник выключен, пока вы не вставите ключ поставщика. После подключения выбранному поставщику ИИ уходят ваши вопросы, прикреплённые файлы и вывод выполненных команд. В обычном режиме `off` пароли, токены и ключи из вывода маскируются. В режиме полной автономности `full` вывод передаётся без маскирования и сохраняется в истории диалога на сервере: секреты из прочитанных файлов могут попасть поставщику. В системные журналы необработанные секреты не записываются. При использовании собственной модели в локальной сети данные остаются в этой сети.
 - Сообщение об ошибке или идея уходят разработчику, только когда вы сами нажали «Отправить».
   Перед этим панель показывает весь пакет. Пароли, токены, ключи и почтовые адреса из него вырезаны,
   имена сайтов можно скрыть. Файлы сайтов, базы данных и письма не отправляются никогда.
@@ -379,7 +412,7 @@ installs it on the same server, and it immediately shows the sites, domains and 
 are already configured. Nothing has to be migrated. The interface is in Russian.
 
 ```
-curl -fsSL https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/get.sh | bash
+curl -fsSL https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/get.sh | bash
 ```
 
 > **Hosting providers.** You can offer the panel to customers on VPS and dedicated servers: unattended install,
@@ -403,7 +436,7 @@ The panel does more than run commands. It shows how the server is built, what is
 
 ![Server map](docs/map.png)
 
-The AI in the panel reads and advises. Anything that changes the server runs only with your approval.
+By default, the AI assistant asks before changing the server. In `full` mode, enabled by an administrator for a specific conversation, it runs commands without intermediate approval prompts.
 
 ## Why it exists
 
@@ -418,7 +451,7 @@ on any external server: if our website disappears, your panel keeps working.
 2. Run:
 
    ```
-   curl -fsSL https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/get.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/get.sh | bash
    ```
 
 3. Open the address the installer prints and sign in with the login and password it shows.
@@ -434,6 +467,48 @@ old settings by itself if the response got worse. Every moved site has a "Put it
 
 **Updates:** the "Update panel" button under Settings, no terminal needed.
 
+## Installing this fork and enabling full autonomy
+
+This repository is a DEWIAR fork with per-conversation full autonomy. Its installer, update checks and `dewiar-panel update` command track `perejaslav/dewiar-server-panel`, not the official upstream.
+
+### Fresh install or switch from the official upstream
+
+Log in to a Linux server with systemd over SSH as `root`, then run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/get.sh | bash
+```
+
+If the upstream panel is already installed, this is an in-place update, not an uninstall/reinstall. Site directories, databases, panel settings and credentials are retained. Make a backup before updating. After the switch, `dewiar-panel update` will fetch releases from this fork.
+
+### Patch an existing upstream DEWIAR 0.57.0 installation
+
+For a direct file-level patch without running the installer, this repository includes:
+
+- [`patches/dewiar-full-autonomy-0.57.0.patch`](patches/dewiar-full-autonomy-0.57.0.patch) — changes to six application and root-helper files;
+- [`patches/SHA256SUMS`](patches/SHA256SUMS) — checksums;
+- [`patches/dewiar-full-autonomy-0.57.0-README.txt`](patches/dewiar-full-autonomy-0.57.0-README.txt) — detailed preflight, backup, apply, verification and rollback instructions.
+
+Download and verify the package on the server:
+
+```bash
+mkdir -p /root/dewiar-autonomy-patch
+cd /root/dewiar-autonomy-patch
+for f in dewiar-full-autonomy-0.57.0.patch dewiar-full-autonomy-0.57.0-README.txt SHA256SUMS; do
+  curl -fLO "https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/patches/$f"
+done
+sha256sum -c SHA256SUMS
+less dewiar-full-autonomy-0.57.0-README.txt
+```
+
+**Compatibility is strict:** the patch is only for an unmodified official DEWIAR 0.57.0 installation based on commit `066a4b316502f6642e39a06b9d6bc1806d290587`. The guide checks the hashes of all 12 target files: live application files, root helper and source copies. If the version, any file or path differs, stop. Do not apply only part of the patch or force it onto another version.
+
+The patch does not remove HUB or change licensing, settings, sites or databases. It changes six application/helper files and their installed/source copies. A backup of all 12 targets is required before replacement. Keep it until verification is complete.
+
+After applying, run PHP and JavaScript syntax checks, `php tools/check.php` in the source tree, confirm `dewiar-panel.service` is active and test the assistant in the browser. To roll back, restore all 12 files from the backup created by the guide; do not roll back only selected files.
+
+A direct patch does not change the update source configured by an existing upstream installation. To switch future updates to this fork, run the `get.sh` command above once. It updates the panel in place and installs the updater that tracks this repository. Do not run the old upstream updater: it will replace the fork's files with upstream files.
+
 ## AI assistant
 
 Ask and delegate in plain language: "why does the site return 502", "what is eating disk space",
@@ -442,19 +517,14 @@ reads logs, services and configs on its own, finds the cause and proposes a fix.
 
 ![The AI assistant runs commands and waits for approval](docs/ai.png)
 
-- **Reads on its own, changes with your approval.** Read-only commands run immediately. Anything
-  that changes the server, reaches the internet or reads files with secrets waits for the "Run"
-  button. You see the whole command first; dangerous ones are marked in red.
-- **Any AI provider.** Paste a key: Anthropic, OpenAI, Google, DeepSeek, Groq, xAI and OpenRouter
-  are detected from the key, and the model list loads by itself. Mistral, OpenCode Zen and OpenCode Go are picked from the list. A custom server can speak the OpenAI or the Anthropic format. Several connections can be kept: if the main key is rejected or the account runs out of money, the assistant switches to a spare one by itself.
-- **Your own model on the local network.** Any OpenAI-compatible server: vLLM, Ollama, LM Studio.
-  Nothing leaves your network.
+- **Two execution modes.** `off` is the default and follows the panel’s normal permission rules: changes, dangerous commands and secret-file reads require approval. `full` enables complete autonomy in the selected conversation: after the administrator password is checked, commands run without intermediate approval prompts.
+- **Per-conversation scope.** New conversations start in `off`. The `full` setting is stored server-side for that conversation, survives a page reload and is not inherited by other conversations. It can be disabled without a password.
+- **Secrets in full mode.** Command output is sent to the model without masking and stored in the conversation history. Contents of secret files may therefore be sent to the selected AI provider. Raw secrets are masked from system command logs, but not from the conversation history.
+- **Any AI provider.** Paste a key: Anthropic, OpenAI, Google, DeepSeek, Groq, xAI and OpenRouter are detected from the key, and the model list loads by itself. Mistral, OpenCode Zen and OpenCode Go are picked from the list. A custom server can speak the OpenAI or Anthropic format. Several connections can be kept; the assistant can switch to a spare provider if the primary one fails.
+- **Your own model on the local network.** Any OpenAI-compatible server: vLLM, Ollama, LM Studio. With a correctly configured local model, data stays on your network.
 - **Proxy** over HTTP or SOCKS5 if the provider is unreachable from the server's address.
 - **Files and screenshots.** Attach images, PDF, Word and text files; paste a screenshot from the clipboard.
-- **Secrets stay on the server.** The API key sits in a root-only file. Passwords, tokens and keys
-  in command output are masked before anything is sent. Every command is logged.
-- **Server access is enabled separately**, with the panel administrator's password or a terminal command.
-
+- **Server command access is enabled separately** by the panel administrator. `full` is an additional per-conversation permission, enabled with the administrator password.
 The AI assistant is part of the license. The panel obtains it by itself on first run, see below.
 
 ## AI widget for your sites
@@ -504,7 +574,7 @@ After the move, point the domains to the new server at your registrar.
 | Area | What it does |
 |---|---|
 | **AI widget for sites** | An assistant on your site that answers visitors from the site's pages and your notes. Site crawling, limits, a list of questions. A separate service with no access to the server |
-| **AI assistant** | Ask and delegate in plain language. The assistant reads logs, services and configs on its own; anything that changes the server runs only after you approve it. Attach screenshots, photos, PDF, Word or text files to a message. Bring a key from any provider (Anthropic, OpenAI, Google, DeepSeek, Groq, xAI, OpenRouter, Mistral) or your own model on the local network (vLLM, Ollama); proxy support |
+| **AI assistant** | Ask and delegate in plain language. The assistant reads logs, services and configs on its own; changes normally require approval; `full` mode allows commands to run without intermediate approval in the selected conversation. Attach screenshots, photos, PDF, Word or text files to a message. Bring a key from any provider (Anthropic, OpenAI, Google, DeepSeek, Groq, xAI, OpenRouter, Mistral) or your own model on the local network (vLLM, Ollama); proxy support |
 | **Sites** | A showcase: a tile with a screenshot for every site in the live nginx configuration, including sites created in FASTPANEL. The server takes the screenshots itself; the headless browser installs with one button. Each site has its own page: certificate, backend, directory, availability, daily traffic |
 | **SSL** | Let's Encrypt issue and auto-renewal, wildcard certificates through DNS TXT records. A certificate shared by several sites (for example `*.example.com` on every subdomain) is detected and renewed once for all of them |
 | **Analytics** | Traffic from nginx logs: requests, visitors, bandwidth, errors, top pages, referrers. No tracking scripts, no third parties |
@@ -597,9 +667,7 @@ These services keep running on the server as before. The missing parts are on th
 - The AI widget is off until you enable it for a site. Once enabled, the visitor's question and the
   matching fragments of the site's pages go to the AI provider you chose; with your own model on the
   local network nothing leaves it. The widget service gets a copy of the AI key and runs unprivileged.
-- The AI assistant is off until you add a provider key. Once connected, your questions, attached
-  files and the output of executed commands go to the provider you chose; passwords, tokens and keys
-  are stripped from the output. With your own model on the local network nothing leaves it.
+- The AI assistant is off until you add a provider key. Once connected, your questions, attached files and command output go to the provider you chose. In `off`, passwords, tokens and keys are masked. In `full`, output is sent unmasked and stored in the conversation history, so secrets read from files may reach the provider. Raw secrets are masked from system command logs. With a local model, data stays on your network.
 - A bug report or an idea goes to the developer only when you press "Send". The panel shows the
   whole package first. Passwords, tokens, keys and e-mail addresses are stripped, site names can be
   hidden. Site files, databases and mail are never sent.

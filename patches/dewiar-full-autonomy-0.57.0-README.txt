@@ -1,0 +1,224 @@
+DEWIAR Server Panel 0.57.0 — патч «полная автономность (off/full) в диалоге», редакция 2
+==========================================================================================
+Файл патча: dewiar-full-autonomy-0.57.0.patch
+База патча: upstream 0.57.0, коммит 066a4b316502f6642e39a06b9d6bc1806d290587.
+Патч — полный diff upstream 066a4b3 -> рабочее дерево по 6 файлам (LF, unified diff).
+HANDOFF.md, HUB, DEWIAR-prompt.md в патч не входят.
+
+Изменяемые файлы в репозитории (ровно 6):
+  app/lib/ai.php
+  app/lib/changelog.php
+  app/lib/help.php
+  app/public/assets/ai.js
+  app/public/assets/style.css
+  helper/helper_ai.php
+
+ЦЕЛЕВЫЕ ПУТИ УСТАНОВКИ НА VPS — 12 (боевая раскладка + исходники), править все 12:
+  Боевая раскладка (/opt/dewiar-panel + установленный помощник):
+   1. /opt/dewiar-panel/lib/ai.php
+   2. /opt/dewiar-panel/lib/changelog.php
+   3. /opt/dewiar-panel/lib/help.php
+   4. /opt/dewiar-panel/public/assets/ai.js
+   5. /opt/dewiar-panel/public/assets/style.css
+   6. /usr/local/lib/dewiar-panel/helper_ai.php        (root:root, режим 700)
+  Исходники (/usr/local/src/dewiar-panel, repo-раскладка):
+   7. /usr/local/src/dewiar-panel/app/lib/ai.php
+   8. /usr/local/src/dewiar-panel/app/lib/changelog.php
+   9. /usr/local/src/dewiar-panel/app/lib/help.php
+  10. /usr/local/src/dewiar-panel/app/public/assets/ai.js
+  11. /usr/local/src/dewiar-panel/app/public/assets/style.css
+  12. /usr/local/src/dewiar-panel/helper/helper_ai.php
+Пути внутри патча — repo-раскладка (app/... и helper/...): патч применяется в staging,
+затем файлы устанавливаются во все 12 путей командами install из раздела 4.
+
+Контрольные git-blob-хеши (git hash-object; одинаковы для обоих экземпляров файла):
+  файл (repo-путь)                upstream 0.57.0 (до)                  после патча
+  app/lib/ai.php                  d8f9b3c345d14cbd0640a4e24668c771d761cafd 55bef3273b6b6d3392440d14d711ab3d9f71f7cc
+  app/lib/changelog.php           7bbbc306990bb718def92ab6e0e8c544aa65d19b de1eaf3f5d1d9d80ba3373f94e740e6440741a4f
+  app/lib/help.php                412d7b001a1deabc19a8cc6c53013d4c0dcf4c59 9272a38647a0d4bc77594fe003bba6aefbcf3352
+  app/public/assets/ai.js         9965cf615991d74635a3ee5db9c999684ec82c8e 214dc192eae9b519dde6bb1ea24bf5f7ed03862d
+  app/public/assets/style.css     2da2572efcb795ac896428c9e3ee589162f9eae6 42e7e01bd378977c12ff657166e585513a85b8a3
+  helper/helper_ai.php            50427c04799ce1a12bec91b3d9185411cfcb79f4 bba0e412fa7304e79c0c1448f028449c58e10101
+
+----------------------------------------------------------------------------
+1. ПРОВЕРКА ТЕКУЩЕГО СОСТОЯНИЯ (только чтение)
+----------------------------------------------------------------------------
+  cat /opt/dewiar-panel/VERSION
+  ls -l /opt/dewiar-panel/lib/ai.php /opt/dewiar-panel/lib/changelog.php /opt/dewiar-panel/lib/help.php \
+        /opt/dewiar-panel/public/assets/ai.js /opt/dewiar-panel/public/assets/style.css \
+        /usr/local/lib/dewiar-panel/helper_ai.php \
+        /usr/local/src/dewiar-panel/app/lib/ai.php /usr/local/src/dewiar-panel/app/lib/changelog.php \
+        /usr/local/src/dewiar-panel/app/lib/help.php /usr/local/src/dewiar-panel/app/public/assets/ai.js \
+        /usr/local/src/dewiar-panel/app/public/assets/style.css /usr/local/src/dewiar-panel/helper/helper_ai.php
+
+Если по одному из 12 путей файла нет на сервере (например, исходники не распакованы) —
+НЕ продолжайте «вполсилы»: установка этого комплекта требует всех 12 путей (раздел 3).
+
+----------------------------------------------------------------------------
+2. СТАРЫЙ ПАТЧ (если уже наложен прежний вариант этого комплекта)
+----------------------------------------------------------------------------
+  Признак: хеши части/всех 12 путей равны СТАРОЙ таблице «после» предыдущей редакции
+  (ai.php 223247a5…, help.php ad2ec8a3…, style.css fa641622…, helper_ai.php 8bb34887…)
+  или вообще не совпадают ни с «до», ни с «после» таблицы выше.
+  Новый патч — ПОЛНАЯ замена, а не дополнение. Порядок:
+   а) найдите прежний патч и его инструкцию (обычно /root, /var/backups/dewiar-panel, рядом с README);
+   б) откатите его по его инструкции (git apply -R в его staging/исходниках) ИЛИ восстановите
+      все 12 путей из upstream 0.57.0 / имеющейся резервной копии;
+   в) убедитесь preflight-ом (раздел 3), что все 12 снова = «до» (upstream 0.57.0).
+  Существующие резервные копии (в т.ч. /var/backups/dewiar-panel/*) НЕ УДАЛЯТЬ — ни старые,
+  ни сделанную в разделе 3.4. Откат прежнего патча тоже охватывает все 12 путей.
+
+----------------------------------------------------------------------------
+3. PREFLIGHT (обязателен; ничего не меняет при отказе)
+----------------------------------------------------------------------------
+  Создать список ожидаемых pre-хешей (12 строк) и проверить все 12 путей:
+    cat > /root/dewiar-pre.expected <<'EOF'
+  d8f9b3c345d14cbd0640a4e24668c771d761cafd  /opt/dewiar-panel/lib/ai.php
+  7bbbc306990bb718def92ab6e0e8c544aa65d19b  /opt/dewiar-panel/lib/changelog.php
+  412d7b001a1deabc19a8cc6c53013d4c0dcf4c59  /opt/dewiar-panel/lib/help.php
+  9965cf615991d74635a3ee5db9c999684ec82c8e  /opt/dewiar-panel/public/assets/ai.js
+  2da2572efcb795ac896428c9e3ee589162f9eae6  /opt/dewiar-panel/public/assets/style.css
+  50427c04799ce1a12bec91b3d9185411cfcb79f4  /usr/local/lib/dewiar-panel/helper_ai.php
+  d8f9b3c345d14cbd0640a4e24668c771d761cafd  /usr/local/src/dewiar-panel/app/lib/ai.php
+  7bbbc306990bb718def92ab6e0e8c544aa65d19b  /usr/local/src/dewiar-panel/app/lib/changelog.php
+  412d7b001a1deabc19a8cc6c53013d4c0dcf4c59  /usr/local/src/dewiar-panel/app/lib/help.php
+  9965cf615991d74635a3ee5db9c999684ec82c8e  /usr/local/src/dewiar-panel/app/public/assets/ai.js
+  2da2572efcb795ac896428c9e3ee589162f9eae6  /usr/local/src/dewiar-panel/app/public/assets/style.css
+  50427c04799ce1a12bec91b3d9185411cfcb79f4  /usr/local/src/dewiar-panel/helper/helper_ai.php
+  EOF
+    fail=0
+    while read -r h p; do
+      if [ ! -f "$p" ]; then echo "ОТСУТСТВУЕТ: $p"; fail=1; continue; fi
+      a=$(git hash-object "$p" 2>/dev/null || echo '?')
+      [ "$a" = "$h" ] || { echo "НЕ СОВПАДАЕТ: $p (есть $a, нужен pre $h)"; fail=1; }
+    done < /root/dewiar-pre.expected
+    [ "$fail" = 0 ] && echo "PREFLIGHT-OK: все 12 = upstream 0.57.0" \
+      || { echo "PREFLIGHT-FAIL: установка НЕ начинается, ничего не изменено. Раздел 2."; exit 1; }
+  Если хоть один из 12 путей отсутствует или хеш не равен ожидаемому pre — стоп:
+  ничего не менять, сначала привести все 12 к upstream 0.57.0 (раздел 2).
+
+----------------------------------------------------------------------------
+4. РЕЗЕРВНАЯ КОПИЯ И УСТАНОВКА
+----------------------------------------------------------------------------
+  4.1. Новая отдельная копия всех 12 путей (старые бэкапы не трогать):
+    B=/var/backups/dewiar-panel/full-autonomy-0.57.0-$(date +%Y%m%d-%H%M%S)
+    install -d -m 700 "$B"
+    mkdir -p "$B/opt/lib" "$B/opt/public/assets" "$B/usr-local-lib" \
+             "$B/src/app/lib" "$B/src/app/public/assets" "$B/src/helper"
+    cp -a /opt/dewiar-panel/lib/ai.php /opt/dewiar-panel/lib/changelog.php \
+          /opt/dewiar-panel/lib/help.php "$B/opt/lib/"
+    cp -a /opt/dewiar-panel/public/assets/ai.js /opt/dewiar-panel/public/assets/style.css \
+          "$B/opt/public/assets/"
+    cp -a /usr/local/lib/dewiar-panel/helper_ai.php "$B/usr-local-lib/"
+    cp -a /usr/local/src/dewiar-panel/app/lib/ai.php /usr/local/src/dewiar-panel/app/lib/changelog.php \
+          /usr/local/src/dewiar-panel/app/lib/help.php "$B/src/app/lib/"
+    cp -a /usr/local/src/dewiar-panel/app/public/assets/ai.js \
+          /usr/local/src/dewiar-panel/app/public/assets/style.css "$B/src/app/public/assets/"
+    cp -a /usr/local/src/dewiar-panel/helper/helper_ai.php "$B/src/helper/"
+    cp -a /opt/dewiar-panel/VERSION "$B/"
+    echo "Backup: $B"   # запомните $B — откат раздела 5 берёт файлы только оттуда
+
+  4.2. Staging в repo-раскладке и применение патча:
+    STAGE=$(mktemp -d /root/dewiar-patch-stage.XXXXXX)
+    mkdir -p "$STAGE/app/lib" "$STAGE/app/public/assets" "$STAGE/helper"
+    cp /opt/dewiar-panel/lib/ai.php /opt/dewiar-panel/lib/changelog.php \
+       /opt/dewiar-panel/lib/help.php "$STAGE/app/lib/"
+    cp /opt/dewiar-panel/public/assets/ai.js /opt/dewiar-panel/public/assets/style.css \
+       "$STAGE/app/public/assets/"
+    cp /usr/local/lib/dewiar-panel/helper_ai.php "$STAGE/helper/"
+    cp /root/dewiar-autonomy-patch/dewiar-full-autonomy-0.57.0.patch "$STAGE/"
+    cd "$STAGE"
+    git apply --check --whitespace=error dewiar-full-autonomy-0.57.0.patch
+    git apply --whitespace=error dewiar-full-autonomy-0.57.0.patch
+
+  4.3. Установка во все 12 путей (штатные владельцы/права по install.sh):
+    install -m 644 -o root -g root "$STAGE/app/lib/ai.php" /opt/dewiar-panel/lib/ai.php
+    install -m 644 -o root -g root "$STAGE/app/lib/changelog.php" /opt/dewiar-panel/lib/changelog.php
+    install -m 644 -o root -g root "$STAGE/app/lib/help.php" /opt/dewiar-panel/lib/help.php
+    install -m 644 -o root -g root "$STAGE/app/public/assets/ai.js" /opt/dewiar-panel/public/assets/ai.js
+    install -m 644 -o root -g root "$STAGE/app/public/assets/style.css" /opt/dewiar-panel/public/assets/style.css
+    install -m 700 -o root -g root "$STAGE/helper/helper_ai.php" /usr/local/lib/dewiar-panel/helper_ai.php
+    install -m 644 -o root -g root "$STAGE/app/lib/ai.php" /usr/local/src/dewiar-panel/app/lib/ai.php
+    install -m 644 -o root -g root "$STAGE/app/lib/changelog.php" /usr/local/src/dewiar-panel/app/lib/changelog.php
+    install -m 644 -o root -g root "$STAGE/app/lib/help.php" /usr/local/src/dewiar-panel/app/lib/help.php
+    install -m 644 -o root -g root "$STAGE/app/public/assets/ai.js" /usr/local/src/dewiar-panel/app/public/assets/ai.js
+    install -m 644 -o root -g root "$STAGE/app/public/assets/style.css" /usr/local/src/dewiar-panel/app/public/assets/style.css
+    install -m 644 -o root -g root "$STAGE/helper/helper_ai.php" /usr/local/src/dewiar-panel/helper/helper_ai.php
+
+  4.4. Если ЛЮБОЙ шаг 4.2–4.3 завершился ошибкой: НЕ продолжать «по частям» и НЕ оставлять
+  частичное состояние — сразу полный откат всех 12 путей (раздел 5), затем разобраться.
+
+----------------------------------------------------------------------------
+5. ПОЛНЫЙ ОТКАТ (все 12 путей, из копии $B раздела 4.1)
+----------------------------------------------------------------------------
+    install -m 644 -o root -g root "$B/opt/lib/ai.php" /opt/dewiar-panel/lib/ai.php
+    install -m 644 -o root -g root "$B/opt/lib/changelog.php" /opt/dewiar-panel/lib/changelog.php
+    install -m 644 -o root -g root "$B/opt/lib/help.php" /opt/dewiar-panel/lib/help.php
+    install -m 644 -o root -g root "$B/opt/public/assets/ai.js" /opt/dewiar-panel/public/assets/ai.js
+    install -m 644 -o root -g root "$B/opt/public/assets/style.css" /opt/dewiar-panel/public/assets/style.css
+    install -m 700 -o root -g root "$B/usr-local-lib/helper_ai.php" /usr/local/lib/dewiar-panel/helper_ai.php
+    install -m 644 -o root -g root "$B/src/app/lib/ai.php" /usr/local/src/dewiar-panel/app/lib/ai.php
+    install -m 644 -o root -g root "$B/src/app/lib/changelog.php" /usr/local/src/dewiar-panel/app/lib/changelog.php
+    install -m 644 -o root -g root "$B/src/app/lib/help.php" /usr/local/src/dewiar-panel/app/lib/help.php
+    install -m 644 -o root -g root "$B/src/app/public/assets/ai.js" /usr/local/src/dewiar-panel/app/public/assets/ai.js
+    install -m 644 -o root -g root "$B/src/app/public/assets/style.css" /usr/local/src/dewiar-panel/app/public/assets/style.css
+    install -m 644 -o root -g root "$B/src/helper/helper_ai.php" /usr/local/src/dewiar-panel/helper/helper_ai.php
+  После отката повторите preflight из раздела 3: все 12 снова = upstream («до»).
+  Альтернатива при git-дереве исходников: git apply -R патча + установка файлов во все 12.
+
+----------------------------------------------------------------------------
+6. ПРОВЕРКИ ПОСЛЕ УСТАНОВКИ
+----------------------------------------------------------------------------
+  # синтаксис всех PHP из 12 путей (php из установки панели; если нет в PATH — см. install.sh)
+  for f in /opt/dewiar-panel/lib/ai.php /opt/dewiar-panel/lib/changelog.php /opt/dewiar-panel/lib/help.php \
+           /usr/local/lib/dewiar-panel/helper_ai.php \
+           /usr/local/src/dewiar-panel/app/lib/ai.php /usr/local/src/dewiar-panel/app/lib/changelog.php \
+           /usr/local/src/dewiar-panel/app/lib/help.php /usr/local/src/dewiar-panel/helper/helper_ai.php; do
+    php -l "$f" || exit 1
+  done
+  if command -v node >/dev/null 2>&1; then
+    node --check /opt/dewiar-panel/public/assets/ai.js || exit 1
+    node --check /usr/local/src/dewiar-panel/app/public/assets/ai.js || exit 1
+  else
+    echo "node не установлен — проверка синтаксиса JS ПРОПУЩЕНА (осознанно; поставьте node и повторите этот шаг)"
+  fi
+
+  # хеши всех 12 должны стать «после»; после отката — снова «до» (проверка как в разделе 3,
+  # список post-хешей: те же 12 путей с правым столбцом таблицы в начале файла)
+
+  # права истории диалогов после установки: каталог 700, файлы диалогов 600.
+  # Код панели сам доводит существующий каталог до 700 при инициализации и ставит 600
+  # файлу диалога после каждой записи; более строгие права не ослабляются.
+  # Откройте страницу ИИ-помощника и сохраните/откройте любой диалог, затем:
+  stat -c '%a %n' /var/lib/dewiar-panel/ai /var/lib/dewiar-panel/ai/files 2>/dev/null
+  stat -c '%a %n' /var/lib/dewiar-panel/ai/*.json 2>/dev/null | head   # ожидаются 700 / 700 / 600
+
+  # самопроверка проекта (только если tools/check.php есть в исходниках):
+  #   cd /usr/local/src/dewiar-panel && php tools/check.php
+  dewiar-panel restart
+  dewiar-panel status
+  dewiar-panel version
+
+----------------------------------------------------------------------------
+7. ТАЙМ-АУТ ОДНОЙ КОМАНДЫ — 90 СЕКУНД (не увеличен)
+----------------------------------------------------------------------------
+  Одна команда помощника ограничена 90 с в helper (timeout -k 5 90). Длительные операции
+  помощник выполняет фоном и затем опрашивает результат отдельными короткими командами:
+    nohup <команда> >log 2>&1 & echo $!
+  Код завершения 124 или 137 — команда остановлена по тайм-ауту; это не зависание:
+  продолжать с опроса состояния (журнал/pid), а не с повторного запуска.
+
+----------------------------------------------------------------------------
+8. ПОСЛЕ УСТАНОВКИ
+----------------------------------------------------------------------------
+  - На исходной upstream-установке команда `dewiar-panel update` всё ещё может вести
+    в официальный репозиторий. Не запускайте её: она заменит патч оригинальными файлами.
+    Чтобы переключить сервер на этот форк и его будущие обновления, выполните:
+      curl -fsSL https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/get.sh | bash
+    Это обновление на месте: настройки и данные сохраняются, а updater начинает отслеживать форк.
+  - Проверить в интерфейсе: блок «Полная автономность» в диалоге; включение — по паролю
+    администратора, перед ним висящее предупреждение «содержимое секретных файлов и вывод
+    команд без маскирования передаются выбранному поставщику ИИ и сохраняются в истории
+    диалога на сервере» (без дополнительных галочек); отключение — без пароля;
+    настройка действует только в выбранном диалоге.
+  - Старую версию патча и все резервные копии не удалять без отдельного решения.

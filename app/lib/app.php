@@ -109,7 +109,7 @@ function github_raw(string $name): string
     $t = microtime(true);
     $raw = false;
     foreach ([['socket' => ['bindto' => '0:0']], []] as $extra) {
-        $raw = @file_get_contents('https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/' . $name, false, stream_context_create(['http' => ['timeout' => 4, 'ignore_errors' => true]] + $extra));
+        $raw = @file_get_contents('https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/' . $name, false, stream_context_create(['http' => ['timeout' => 4, 'ignore_errors' => true]] + $extra));
         if ($raw !== false) {
             break;
         }

@@ -28,7 +28,7 @@
 ## Установка без вопросов
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/get.sh -o /root/get.sh
+curl -fsSL https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/get.sh -o /root/get.sh
 DEWIAR_PARTNER=vash-kod DEWIAR_STACK=1 DEWIAR_HTTPS=1 DEWIAR_CREDENTIALS_FILE=/root/dewiar-panel.txt bash /root/get.sh
 ```
 
@@ -53,7 +53,7 @@ DEWIAR_PARTNER=vash-kod DEWIAR_STACK=1 DEWIAR_HTTPS=1 DEWIAR_CREDENTIALS_FILE=/r
 ```yaml
 #cloud-config
 runcmd:
-  - curl -fsSL https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/get.sh -o /root/get.sh
+  - curl -fsSL https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/get.sh -o /root/get.sh
   - DEWIAR_PARTNER=vash-kod DEWIAR_STACK=1 DEWIAR_HTTPS=1 DEWIAR_CREDENTIALS_FILE=/root/dewiar-panel.txt bash /root/get.sh
 ```
 

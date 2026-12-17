@@ -278,6 +278,6 @@ function news_dialog(bool $manual = false): string
         }
         $h .= '</ul></section>';
     }
-    return $h . '</div><div class="dlg-actions"><a class="btn" href="https://github.com/dwr-git/dewiar-server-panel/commits/main" target="_blank" rel="noopener">Вся история изменений</a>'
+    return $h . '</div><div class="dlg-actions"><a class="btn" href="https://github.com/perejaslav/dewiar-server-panel/commits/main" target="_blank" rel="noopener">Вся история изменений</a>'
         . '<button class="btn primary" id="news-close" type="button" autofocus>Понятно</button></div></dialog>';
 }

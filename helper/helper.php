@@ -3790,7 +3790,7 @@ function alerts_run(): void
     }
     if ($r['update']['on'] && (int) date('G') === 10 && (int) date('i') < 5) {
         $cur = trim((string) @file_get_contents('/opt/dewiar-panel/VERSION'));
-        run(['curl', '-fsSL', '-m', '8', 'https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/VERSION?t=' . time()], $o);
+        run(['curl', '-fsSL', '-m', '8', 'https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/VERSION?t=' . time()], $o);
         $latest = trim((string) $o);
         if (preg_match('/^\d+\.\d+\.\d+$/', $latest) && $cur !== '' && version_compare($latest, $cur, '>')) {
             $active["update:$latest"] = ["Вышла новая версия панели: $latest (установлена $cur). Обновление: раздел «Безопасность»", 7 * 86400, false];
@@ -4576,7 +4576,7 @@ switch ($cmd) {
         break;
     case 'panel-update-check':
         $cur = trim((string) @file_get_contents('/opt/dewiar-panel/VERSION'));
-        run(['curl', '-fsSL', '-m', '8', 'https://raw.githubusercontent.com/dwr-git/dewiar-server-panel/main/VERSION?t=' . time()], $o);
+        run(['curl', '-fsSL', '-m', '8', 'https://raw.githubusercontent.com/perejaslav/dewiar-server-panel/main/VERSION?t=' . time()], $o);
         $latest = trim((string) $o);
         echo json_encode(['current' => $cur, 'latest' => preg_match('/^\d+\.\d+\.\d+$/', $latest) ? $latest : null]);
         break;
