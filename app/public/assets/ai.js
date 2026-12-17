@@ -45,8 +45,9 @@
   var sendBtn = document.getElementById('ai-send');
   var busy = false;
   var steps = 0;
-  var failStreak = 0;
-  var autonomy = data.autonomy || 'off'; // только для темпа шагов; права проверяет сервер по сохранённому диалогу
+  var repeatKey = '';
+  var repeatCount = 0;
+  var autonomy = data.autonomy === 'full' ? 'full' : 'off'; // только off/full; права проверяет сервер по сохранённому диалогу, не браузер
   var thinking = null;
 
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
@@ -111,7 +112,7 @@
     var lines = String(m.output || m.content || '').split('\n');
     var long = lines.length > 14;
     var title = m.autonomy
-      ? 'Команда, без вопроса: автоприменение «' + esc(m.autonomy_name || (m.autonomy === 'all_danger' ? 'Все команды' : 'Обычные команды')) + '»'
+      ? 'Команда, без вопроса: ' + esc(m.autonomy_name || 'Полная автономность')
       : m.auto ? 'Команда, без вопроса: режим «' + esc(m.auto) + '»' : m.remembered ? 'Команда, разрешена вами ранее в этом диалоге' : m.confirmed ? 'Команда, подтверждена вами' : 'Команда';
     add('term', termHead(title, m.rc === 0 ? 'ok' : 'bad')
       + '<pre class="ai-cmd">' + esc(m.cmd) + '</pre>'
@@ -125,7 +126,7 @@
   function addConfirm(p) {
     var danger = p.level === 'danger';
     var el = add('term ask' + (danger ? ' danger' : ''), termHead(danger ? 'Опасная команда: нужно ваше решение' : 'Нужно ваше подтверждение', '')
-      + '<pre class="ai-cmd">' + esc(p.cmd) + '</pre><div class="ai-why">' + esc(p.why || '') + (p.mode_note ? '<br>' + esc(p.mode_note) : '') + (p.autonomy_note ? '<br>' + esc(p.autonomy_note) : '') + '</div>'
+      + '<pre class="ai-cmd">' + esc(p.cmd) + '</pre><div class="ai-why">' + esc(p.why || '') + (p.mode_note ? '<br>' + esc(p.mode_note) : '') + '</div>'
       + '<div class="ai-actions"><button type="button" class="btn ' + (danger ? 'danger' : 'primary') + '" data-ok="1">Выполнить</button>'
       + (p.can_remember ? '<button type="button" class="btn" data-ok="1" data-rem="1" title="Именно эта команда, слово в слово, будет выполняться в этом диалоге без вопроса">Выполнить и больше не спрашивать о ней</button>' : '')
       + '<button type="button" class="btn" data-ok="0">Отклонить</button></div>');
@@ -157,7 +158,7 @@
       .then(function (r) { return r.json(); })
       .catch(function () { return { error: 'Нет ответа от панели. Проверьте соединение и повторите.' }; })
       .then(function (res) {
-        if (res && res.autonomy) autonomy = res.autonomy === 'off' ? 'off' : res.autonomy;
+        if (res && res.autonomy) autonomy = res.autonomy === 'full' ? 'full' : 'off';
         setBusy(false);
         if (res.chat && res.chat !== chatId) {
           chatId = res.chat;
@@ -167,19 +168,33 @@
       });
   }
 
-  function pauseNote(text) {
+  function pauseNote(text) { // только off: шаг продолжения даёт человек
     var el = add('note', '<p>' + text + ' <button type="button" class="btn">Продолжить</button></p>');
-    el.querySelector('button').addEventListener('click', function () { el.remove(); steps = 1; failStreak = 0; call('step', {}, handle); });
+    el.querySelector('button').addEventListener('click', function () { el.remove(); steps = 1; repeatKey = ''; repeatCount = 0; call('step', {}, handle); });
   }
+
+  function stopNote(text) { // full: без кнопки «Продолжить»; новое сообщение начнёт поручение заново
+    steps = 0;
+    repeatKey = '';
+    repeatCount = 0;
+    addNote(text, false);
+    input.focus();
+  }
+
+  // Потолок full — 500 шагов: это высокий предел безопасности, а не рабочий лимит (обычное поручение занимает единицы–десятки шагов).
+  // Он лишь гарантирует остановку зациклившегося поручения; конкретная причина показывается человеку ниже.
+  var FULL_STEP_LIMIT = 500;
 
   function next() {
     steps++;
-    var limit = autonomy === 'off' ? 20 : 100; // при автоприменении 20-й шаг не останавливает, лимит поручения — 100
-    if (steps > limit) {
+    if (autonomy === 'full') {
+      if (steps > FULL_STEP_LIMIT) {
+        stopNote('Полная автономность остановлена: достигнут предельный лимит в ' + FULL_STEP_LIMIT + ' шагов на одно поручение. Это защита от бесконечного повторения. Чтобы продолжить, отправьте новое сообщение.');
+        return;
+      }
+    } else if (steps > 20) {
       steps = 0;
-      pauseNote(autonomy === 'off'
-        ? 'Помощник сделал 20 шагов подряд.'
-        : 'Помощник сделал 100 шагов на одно поручение при автоприменении. Остановился, чтобы не повторять действия без конца.');
+      pauseNote('Помощник сделал 20 шагов подряд.');
       return;
     }
     call('step', {}, handle);
@@ -193,16 +208,13 @@
     else if (res.state === 'confirm') { addConfirm(res); return; }
     else if (res.state === 'denied') addDenied(res.cmd);
     else if (res.state === 'disabled') { addDisabled(res.cmd); return; }
-    if (res.state === 'ran' && res.rc !== 0) {
-      failStreak++;
-      if (autonomy !== 'off' && failStreak >= 3) { // три неудачные команды подряд: не крутимся на ошибке
-        failStreak = 0;
-        steps = 0;
-        pauseNote('Три команды подряд завершились с ошибкой. Автоприменение остановлено, чтобы не зациклиться на ошибке.');
+    if (autonomy === 'full' && res.state === 'ran') { // одна команда с одинаковым результатом трижды подряд — цикл, а не работа
+      var key = String(res.cmd || '') + '\n' + String(res.rc) + '\n' + String(res.output || '');
+      if (key === repeatKey) repeatCount++; else { repeatKey = key; repeatCount = 1; }
+      if (repeatCount >= 3) {
+        stopNote('Полная автономность остановлена: помощник трижды подряд выполнил одну и ту же команду с одинаковым результатом. Это похоже на зацикливание. Чтобы продолжить, отправьте новое сообщение с уточнением.');
         return;
       }
-    } else if (res.state === 'ran') {
-      failStreak = 0;
     }
     if (res.more) next();
     else input.focus();
@@ -290,7 +302,8 @@
     input.value = '';
     input.style.height = '';
     steps = 0;
-    failStreak = 0;
+    repeatKey = '';
+    repeatCount = 0;
     call('send', { text: text, files: files.map(function (f) { return f.id; }) }, function (res) {
       if (res.error) { addNote(res.error, true); return; }
       next();
@@ -326,7 +339,10 @@
       else if (m.state === 'denied') addDenied(m.cmd);
       else if (m.state === 'disabled') addDisabled(m.cmd);
     });
-    if (data.chat.pending) addConfirm(data.chat.pending);
+    if (data.chat.pending) { // в full устаревший pending не показываем: сервер выполнит его на следующем шаге
+      if (autonomy === 'full') call('step', {}, handle);
+      else addConfirm(data.chat.pending);
+    }
   }
   input.focus();
 })();

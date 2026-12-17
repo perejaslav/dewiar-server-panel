@@ -5,12 +5,23 @@
  */
 declare(strict_types=1);
 
+/** Права приватного каталога/файла диалога: уже строгие не ослабляем, лишнее для группы и остальных снимаем. */
+function ai_tighten_perms(string $path, int $mode): void
+{
+    clearstatcache(true, $path);
+    $perm = @fileperms($path);
+    if ($perm !== false && ($perm & 0077) !== 0) {
+        @chmod($path, $mode);
+    }
+}
+
 function ai_dir(): string
 {
     $d = cfg()['data_dir'] . '/ai';
     if (!is_dir($d)) {
         @mkdir($d, 0700, true);
     }
+    ai_tighten_perms($d, 0700); // существующий каталог при инициализации тоже доводим до приватного, строгий не трогаем
     return $d;
 }
 
@@ -26,7 +37,9 @@ function ai_chat_load(string $id): ?array
 function ai_chat_save(array $c): void
 {
     $c['time'] = time();
-    file_put_contents(ai_dir() . "/{$c['id']}.json", json_encode($c, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), LOCK_EX);
+    $f = ai_dir() . "/{$c['id']}.json";
+    file_put_contents($f, json_encode($c, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), LOCK_EX);
+    ai_tighten_perms($f, 0600); // как api_keys_save(): запись, затем chmod; более строгие права не ослабляются
 }
 
 // Режимы вопросов: о чём помощник спрашивает, прежде чем выполнить команду. Что подходит под режим, решает помощник с правами root (ai_scope).
@@ -37,14 +50,23 @@ const AI_ASK_MODES = [
 ];
 const AI_MOST_MINUTES = 60; // самый свободный режим выключается сам
 
-// Автоприменение команд в выбранном диалоге. Уровень хранится только в JSON диалога на сервере.
+// Полная автономность в выбранном диалоге: только off/full. Уровень хранится только в JSON диалога на сервере.
+// Прежние all/all_danger и любые неизвестные значения здесь отсутствуют и потому трактуются как off.
 const AI_AUTONOMY = [
-    'off' => ['Автоприменение выключено', 'Команды выполняются по обычным правилам панели.'],
-    'all' => ['Обычные команды', 'Чтение и обычные команды выполняются без подтверждения. Опасные операции и чтение файлов с секретами требуют подтверждения.'],
-    'all_danger' => ['Все команды', 'Без подтверждения выполняются все команды. Опасные операции и чтение файлов с секретами тоже выполняются автоматически.'],
+    'off' => ['Полная автономность выключена', 'Команды выполняются по обычным правилам панели.'],
+    'full' => ['Полная автономность', 'В этом диалоге команды выполняются без подтверждения, включая опасные операции и чтение файлов с секретами.'],
 ];
 
-/** Сохранённый уровень автоприменения диалога. Для нового, старого или неизвестного значения — off. */
+/** Маска команды для журнала действий в режиме full: пароль или секрет в аргументах в журнал не попадает. */
+function ai_mask_cmd(string $cmd): string
+{
+    $cmd = preg_replace('/-----BEGIN [A-Z ]+-----.*?-----END [A-Z ]+-----/s', '[ключ скрыт]', $cmd) ?? $cmd;
+    $cmd = preg_replace('~(https?://)[^/@\s]+@~i', '$1[скрыто]@', $cmd) ?? $cmd;
+    $cmd = preg_replace('/([?&](?:t|token|key|csrf|password|pass|secret)=)[^&\s"\']+/i', '$1[скрыто]', $cmd) ?? $cmd;
+    return preg_replace('/(\b[^\s=:]*(?:password|passwd|secret|token|api[_-]?key|authorization|auth_basic_user_file)[^\s=:]*["\']?[ \t]*[=:]?[ \t]*)[^\n;]+/i', '$1[скрыто]', $cmd) ?? $cmd;
+}
+
+/** Сохранённый уровень полной автономности диалога. Для нового, старого (all/all_danger) или неизвестного значения — off. */
 function ai_chat_autonomy(array $chat): string
 {
     $level = (string) ($chat['autonomy'] ?? 'off');
@@ -166,6 +188,7 @@ function ai_file_dir(): string
     if (!is_dir($d)) {
         @mkdir($d, 0700, true);
     }
+    ai_tighten_perms($d, 0700);
     return $d;
 }
 
@@ -345,6 +368,19 @@ function ai_run(array &$chat, string $cmd, bool $confirmed, bool $remembered = f
         return ['state' => 'error', 'error' => 'Помощник не смог выполнить команду: ' . mb_substr($out, 0, 300)];
     }
     if ($r['state'] === 'confirm') {
+        if ($autonomy === 'full' && !$confirmed && $auto === '' && !$remembered) {
+            // Страховка на случай старого помощника: в full подтверждений нет, allow/mode игнорируются.
+            $res = ai_run($chat, $cmd, true);
+            $n = count($chat['messages']) - 1;
+            if ($n >= 0 && ($chat['messages'][$n]['state'] ?? '') === 'ran') {
+                unset($chat['messages'][$n]['confirmed']);
+                $chat['messages'][$n]['autonomy'] = 'full';
+                $chat['messages'][$n]['autonomy_name'] = AI_AUTONOMY['full'][0];
+                $res['autonomy'] = 'full';
+                $res['autonomy_name'] = AI_AUTONOMY['full'][0];
+            }
+            return $res;
+        }
         // Запомнить можно только обычное подтверждение: опасные команды и чтение файлов с паролями спрашиваются каждый раз
         $can = $r['level'] === 'confirm' && ($r['kind'] ?? '') !== 'secret';
         if ($can && !$confirmed && in_array($cmd, (array) ($chat['allow'] ?? []), true)) {
@@ -358,13 +394,8 @@ function ai_run(array &$chat, string $cmd, bool $confirmed, bool $remembered = f
             return ai_run($chat, $cmd, true, false, $mode);
         }
         $note = $mode === 'ask' || $r['level'] === 'danger' ? '' : 'Режим «' . AI_ASK_MODES[$mode][0] . '» эту команду не пропускает: ' . ((string) ($r['scope_why'] ?? '') !== '' ? (string) $r['scope_why'] : (isset(AI_ASK_MODES[$scope]) ? 'без вопроса она идёт только в режиме «' . AI_ASK_MODES[$scope][0] . '»' : 'она шире режима')) . '.';
-        $autoNote = '';
-        if ($autonomy === 'all' && !$confirmed) {
-            $autoNote = 'Автоприменение «' . AI_AUTONOMY['all'][0] . '» эту команду не пропускает: '
-                . (($r['kind'] ?? '') === 'secret' ? 'чтение файлов с секретами' : ($r['level'] === 'danger' ? 'опасная операция' : (string) ($r['why'] ?? ''))) . '. Нужно подтверждение.';
-        }
-        $chat['pending'] = ['cmd' => $cmd, 'level' => $r['level'], 'why' => $r['why'], 'can_remember' => $can, 'mode_note' => $note] + ($autoNote !== '' ? ['autonomy_note' => $autoNote] : []);
-        return ['state' => 'confirm', 'cmd' => $cmd, 'level' => $r['level'], 'why' => $r['why'], 'can_remember' => $can, 'mode_note' => $note] + ($autoNote !== '' ? ['autonomy_note' => $autoNote] : []);
+        $chat['pending'] = ['cmd' => $cmd, 'level' => $r['level'], 'why' => $r['why'], 'can_remember' => $can, 'mode_note' => $note];
+        return ['state' => 'confirm', 'cmd' => $cmd, 'level' => $r['level'], 'why' => $r['why'], 'can_remember' => $can, 'mode_note' => $note];
     }
     if ($r['state'] === 'disabled') {
         $chat['messages'][] = ['role' => 'tool', 'cmd' => $cmd, 'state' => 'disabled', 'content' => '', 'rc' => 0];
@@ -384,7 +415,8 @@ function ai_run(array &$chat, string $cmd, bool $confirmed, bool $remembered = f
     $autoName = $auto !== '' ? AI_ASK_MODES[$auto][0] : '';
     $autoTitle = $autoLevel !== '' ? AI_AUTONOMY[$autoLevel][0] : '';
     $auditWhat = $autoLevel !== '' ? " (без вопроса: автоприменение «{$autoTitle}»)" : ($auto !== '' ? " (без вопроса: режим «{$autoName}»)" : ($remembered ? ' (разрешена ранее в диалоге)' : ($confirmed ? ' (подтверждена)' : '')));
-    audit('ai: команда' . $auditWhat, $cmd, (int) $r['rc'] === 0);
+    // В full команду в журнал маскируем: аргументы могут нести пароль. В off журнал как раньше.
+    audit('ai: команда' . $auditWhat, $autonomy === 'full' ? ai_mask_cmd($cmd) : $cmd, (int) $r['rc'] === 0);
     $chat['messages'][] = ['role' => 'tool', 'cmd' => $cmd, 'state' => 'ran', 'content' => (string) $r['output'], 'rc' => (int) $r['rc'], 'confirmed' => $confirmed]
         + ($remembered ? ['remembered' => true] : []) + ($auto !== '' ? ['auto' => $autoName] : []) + ($autoLevel !== '' ? ['autonomy' => $autoLevel, 'autonomy_name' => $autoTitle] : []);
     return ['state' => 'ran', 'cmd' => $cmd, 'rc' => (int) $r['rc'], 'output' => (string) $r['output'], 'confirmed' => $confirmed, 'remembered' => $remembered, 'auto' => $autoName, 'more' => true]
@@ -447,12 +479,23 @@ function ai_api(string $do): void
         return;
     }
     if ($do === 'step') {
+        if ($chat['pending'] && ai_chat_autonomy($chat) === 'full') {
+            // Устаревший pending из прежнего режима: в full подтверждения не показываем, команду выполняем сейчас.
+            $pendingCmd = (string) $chat['pending']['cmd'];
+            $chat['pending'] = null;
+            $res = ai_run($chat, $pendingCmd, false) + ['chat' => $chat['id'], 'state' => 'done'];
+            ai_chat_save($chat);
+            $res['autonomy'] = ai_chat_autonomy($chat);
+            ai_json($res);
+            return;
+        }
         if ($chat['pending']) {
             ai_json(['chat' => $chat['id'], 'autonomy' => ai_chat_autonomy($chat)] + ['state' => 'confirm'] + $chat['pending']);
             return;
         }
         @set_time_limit(240);
-        [$rc, $out] = helper(['ai-chat'], (string) json_encode(['messages' => ai_for_model($chat), 'session' => (string) $chat['id'], 'panel' => ai_panel_map()], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
+        // Полную автономность помощнику передаёт панель из сохранённого JSON диалога, не браузер.
+        [$rc, $out] = helper(['ai-chat'], (string) json_encode(['messages' => ai_for_model($chat), 'session' => (string) $chat['id'], 'panel' => ai_panel_map(), 'autonomy' => ai_chat_autonomy($chat)], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
         $r = json_decode($out, true);
         if (!is_array($r) || empty($r['ok'])) {
             ai_json(['chat' => $chat['id'], 'error' => is_array($r) ? (string) $r['error'] : 'Помощник не ответил: ' . mb_substr($out, 0, 300)]);
@@ -590,33 +633,42 @@ function page_ai(): void
         $id = (string) ($_POST['id'] ?? '');
         $ch = $id === '' ? ai_chat_new() : ai_chat_load($id);
         if (!$ch) {
-            $_SESSION['flash_chat'] = 'Диалог не найден. Автоприменение не изменено.';
+            $_SESSION['flash_chat'] = 'Диалог не найден. Полная автономность не изменена.';
             $_SESSION['flash_chat_bad'] = true;
             header('Location: ?p=ai');
             exit;
         }
         $err = '';
-        if ($op === 'chat_autonomy_on') { // включение и повышение уровня — только после проверки пароля администратора
-            $level = !empty($_POST['danger']) ? 'all_danger' : 'all';
+        if ($op === 'chat_autonomy_on') { // включение полной автономности — только после проверки пароля администратора
             session_write_close();
             $r = helper(['ai-pass-check'], (string) json_encode(['login' => (string) $_SESSION['user'], 'password' => (string) ($_POST['password'] ?? '')]));
             session_start();
             $err = $r[0] === 0 ? '' : trim($r[1]);
             if ($err === '') {
-                $ch['autonomy'] = $level;
+                $ch['autonomy'] = 'full';
                 ai_chat_save($ch);
-                audit('ai: автоприменение', 'включено: уровень ' . $level . ' (' . AI_AUTONOMY[$level][0] . ')', true);
-                $flash = 'Автоприменение включено: уровень ' . $level . ' — ' . AI_AUTONOMY[$level][0]
-                    . ($level === 'all' ? '. Опасные операции и чтение файлов с секретами требуют подтверждения.' : '. Опасные операции и чтение файлов с секретами выполняются без подтверждения.');
+                if (!empty($ch['pending']['cmd'])) { // ожидавшая команда не зависает подтверждением: в full она выполняется сразу
+                    $pendingCmd = (string) $ch['pending']['cmd'];
+                    $ch['pending'] = null;
+                    ai_run($ch, $pendingCmd, false);
+                    $ch['pending'] = null;
+                    ai_chat_save($ch);
+                }
+                audit('ai: полная автономность', 'включено в диалоге: full (' . AI_AUTONOMY['full'][0] . ')', true);
+                $flash = 'Автономный режим включён для этого диалога. Команды выполняются без подтверждения, включая опасные операции и чтение файлов с секретами.';
             } else {
-                audit('ai: автоприменение', 'не включено: пароль не подошёл', false);
-                $flash = 'Автоприменение не изменено. ' . $err;
+                audit('ai: полная автономность', 'не включена: пароль не подошёл', false);
+                $flash = 'Полная автономность не изменена. ' . $err;
             }
         } else { // отключение — без пароля; текущая команда завершится, следующая пойдёт по прежним правилам
             $ch['autonomy'] = 'off';
+            if (!empty($ch['pending']['cmd'])) { // середина задачи: ожидавшую команду сбрасываем, модель видит, что она не выполнена
+                $ch['messages'][] = ['role' => 'tool', 'cmd' => (string) $ch['pending']['cmd'], 'state' => 'denied', 'content' => '', 'rc' => 0];
+                $ch['pending'] = null;
+            }
             ai_chat_save($ch);
-            audit('ai: автоприменение выключено', 'уровень off', true);
-            $flash = 'Автоприменение выключено. Со следующей команды действуют прежние правила.';
+            audit('ai: полная автономность выключена', 'уровень off', true);
+            $flash = 'Полная автономность выключена. Со следующей команды действуют прежние правила.';
         }
         $_SESSION['flash_chat'] = $flash;
         $_SESSION['flash_chat_bad'] = $err !== '';
@@ -626,6 +678,10 @@ function page_ai(): void
         $ch = ai_chat_load((string) ($_POST['id'] ?? ''));
         if ($ch) {
             $ch['allow'] = [];
+            if (!empty($ch['pending']['cmd'])) { // ожидающая подтверждения команда при смене настроек диалога не зависает
+                $ch['messages'][] = ['role' => 'tool', 'cmd' => (string) $ch['pending']['cmd'], 'state' => 'denied', 'content' => '', 'rc' => 0];
+                $ch['pending'] = null;
+            }
             ai_chat_save($ch);
         }
         header('Location: ?p=ai' . ($ch ? '&c=' . rawurlencode((string) $ch['id']) : ''));
@@ -686,34 +742,27 @@ function page_ai(): void
                         . '<label>Пароль пользователя ' . e((string) $_SESSION['user']) . '<input type="password" name="password" required autocomplete="off"></label>' : '') . '</div>'
                     . ($id === $mode ? '' : '<button class="btn' . ($id === 'most' ? '' : ' primary') . '" type="submit">Выбрать</button>') . '</form>';
             }
-            $modeHtml .= '<p class="ai-mode-foot">Красные команды и чтение файлов с паролями спрашиваются в любом из режимов вопросов, пока в диалоге не включено автоприменение с опасными операциями (all_danger). <a href="?p=help#ai-modes">Подробнее о режимах</a></p></div></details>';
+            $modeHtml .= '<p class="ai-mode-foot">Красные команды и чтение файлов с паролями спрашиваются в любом из режимов вопросов, пока в этом диалоге не включена полная автономность (full). <a href="?p=help#ai-modes">Подробнее о режимах</a></p></div></details>';
         }
-        // Автоприменение команд в выбранном диалоге: включается паролем, отключается одной кнопкой
+        // Полная автономность только в выбранном диалоге: включается паролем, отключается без пароля
         $autoHtml = '';
         if ($c['exec']) {
             $aid = (string) ($chat['id'] ?? '');
-            $autoLabel = $autonomy === 'off' ? 'Разрешить все' : 'Автоприменение: ' . AI_AUTONOMY[$autonomy][0] . ' (' . $autonomy . ')';
-            $autoHtml = '<details class="ai-autonomy ai-autonomy-' . $autonomy . '"><summary class="btn danger" title="Выполнять команды в этом диалоге без подтверждения">' . e($autoLabel) . '</summary><div class="ai-autonomy-panel">';
+            $autoLabel = $autonomy === 'full' ? 'Полная автономность: включена' : 'Полная автономность';
+            $autoTitle = $autonomy === 'full' ? 'Автономный режим включён для этого диалога' : 'Включить полную автономность только в этом диалоге';
+            $autoHtml = '<details class="ai-autonomy ai-autonomy-' . $autonomy . '"><summary class="btn danger" title="' . e($autoTitle) . '">' . e($autoLabel) . '</summary><div class="ai-autonomy-panel">';
             if ($autonomy === 'off') {
-                $autoHtml .= '<p><b>Разрешить выполнять команды в этом диалоге без подтверждения?</b> Обычные команды, меняющие сервер, будут выполняться сразу. Опасные операции и чтение файлов с секретами требуют подтверждения, пока вы не отметите галочку ниже.</p>'
+                $autoHtml .= '<p><b>Включить полную автономность в этом диалоге?</b> Здесь все команды помощника будут выполняться без подтверждения: обычные и опасные, с секретами, составные и вложенные. В других диалогах ничего не изменится.</p>'
+                    . '<p class="ai-autonomy-secret"><b>Внимание:</b> содержимое секретных файлов и вывод команд без маскирования передаются выбранному поставщику ИИ и сохраняются в истории диалога на сервере.</p>'
                     . '<form method="post" action="?p=ai" class="ai-autonomy-form" autocomplete="off">' . csrf_field()
                     . '<input type="hidden" name="op" value="chat_autonomy_on"><input type="hidden" name="id" value="' . e($aid) . '">'
                     . '<label>Пароль пользователя ' . e((string) $_SESSION['user']) . '<input type="password" name="password" required autocomplete="off"></label>'
-                    . '<label class="ai-autonomy-check"><input type="checkbox" name="danger" value="1"> Разрешить также опасные операции и чтение файлов с секретами</label>'
-                    . '<button class="btn danger" type="submit">Подтвердить</button></form>';
+                    . '<button class="btn danger" type="submit">Полная автономность</button></form>';
             } else {
-                $autoHtml .= '<p><b>Активный уровень: ' . e($autonomy) . ' — ' . e(AI_AUTONOMY[$autonomy][0]) . '.</b> ' . e(AI_AUTONOMY[$autonomy][1]) . '</p>'
-                    . '<p class="ai-autonomy-warn">Уровень хранится в этом диалоге до отключения или удаления диалога.</p>';
-                if ($autonomy === 'all') {
-                    $autoHtml .= '<form method="post" action="?p=ai" class="ai-autonomy-form" autocomplete="off">' . csrf_field()
-                        . '<input type="hidden" name="op" value="chat_autonomy_on"><input type="hidden" name="id" value="' . e($aid) . '">'
-                        . '<p><b>Повысить уровень до all_danger.</b> Тогда опасные операции и чтение файлов с секретами тоже будут выполняться без подтверждения.</p>'
-                        . '<label>Пароль пользователя ' . e((string) $_SESSION['user']) . '<input type="password" name="password" required autocomplete="off"></label>'
-                        . '<label class="ai-autonomy-check"><input type="checkbox" name="danger" value="1"> Разрешить также опасные операции и чтение файлов с секретами</label>'
-                        . '<button class="btn danger" type="submit">Подтвердить</button></form>';
-                }
-                $autoHtml .= '<form method="post" action="?p=ai" class="ai-del">' . csrf_field() . '<input type="hidden" name="op" value="chat_autonomy_off"><input type="hidden" name="id" value="' . e($aid) . '">'
-                    . '<button class="btn" type="submit">Отключить автоприменение</button></form>'
+                $autoHtml .= '<p><b>Автономный режим включён для этого диалога</b> (full — ' . e(AI_AUTONOMY['full'][0]) . '). ' . e(AI_AUTONOMY['full'][1]) . '</p>'
+                    . '<p class="ai-autonomy-warn">Состояние хранится только в этом диалоге до отключения или удаления диалога; новые диалоги начинают с выключенной автономности.</p>'
+                    . '<form method="post" action="?p=ai" class="ai-del">' . csrf_field() . '<input type="hidden" name="op" value="chat_autonomy_off"><input type="hidden" name="id" value="' . e($aid) . '">'
+                    . '<button class="btn" type="submit">Отключить полную автономность</button></form>'
                     . '<p class="ai-autonomy-foot">Отключается без пароля. Текущая команда завершится, со следующей действуют прежние правила.</p>';
             }
             $autoHtml .= '</div></details>';
@@ -734,7 +783,8 @@ function page_ai(): void
             . '<a class="btn" href="?p=ai">Новый диалог</a></div>';
         echo '<section class="ai-chat" id="ai-chat"><div class="ai-log" id="ai-log" aria-live="polite"></div>'
             . '<div class="ai-empty" id="ai-empty"><div class="ai-orb" aria-hidden="true"><span></span></div><h2>Чем помочь с сервером?</h2><p class="muted">'
-            . ($c['exec'] ? 'Я вижу сервер изнутри: сам смотрю журналы, службы и настройки. Всё, что меняет сервер, делаю только после вашего подтверждения.'
+            . ($c['exec'] ? ($autonomy === 'full' ? 'В этом диалоге включена полная автономность: команды выполняются без вашего подтверждения, включая опасные и чтение файлов с секретами. Отключить её можно кнопкой «Полная автономность» над диалогом.'
+                    : 'Я вижу сервер изнутри: сам смотрю журналы, службы и настройки. Всё, что меняет сервер, делаю только после вашего подтверждения.')
                 : 'Сейчас я могу только советовать. Чтобы я сам смотрел журналы и настройки, включите выполнение команд во вкладке «Подключение».') . '</p><div class="ai-chips">';
         foreach ($c['exec'] ? ['Проверь сервер: всё ли в порядке?', 'Что занимает место на диске?', 'Найди слабые места в защите', 'Почему в почтовой очереди много писем?', 'Какие ошибки были в журналах за сутки?', 'Что нагружает сервер прямо сейчас?']
             : ['Как ускорить сайт на WordPress?', 'Как настроить SPF и DKIM для почты?', 'Как защитить SSH от подбора паролей?'] as $q) {
@@ -834,7 +884,7 @@ function page_ai(): void
         }
         echo '</section>';
         echo '<section class="panel"><h2>Что уходит поставщику ИИ</h2><ul class="ai-rules"><li>Ваши вопросы и вывод выполненных команд: строки журналов, имена сайтов, настройки.</li>'
-            . '<li>Пароли, токены, ключи и почтовые адреса в выводе команд заменяются на «[скрыто]» до отправки.</li>'
+            . '<li>Пароли, токены, ключи и почтовые адреса в выводе команд заменяются на «[скрыто]» до отправки. Исключение — диалог с включённой полной автономностью (full): там вывод приходит модели без такой замены и сохраняется в файле диалога на вашем сервере.</li>'
             . '<li>Ключ API хранится на вашем сервере в файле, доступном только root, и в панели не показывается.</li>'
             . '<li>Если данные не должны покидать вашу сеть, подключите свою модель: «Поставщик» → «Свой сервер».</li></ul>'
             . '<details><summary class="muted" style="cursor:pointer">Отключить помощника</summary><p style="margin-top:12px">'
