@@ -45,6 +45,8 @@
   var sendBtn = document.getElementById('ai-send');
   var busy = false;
   var steps = 0;
+  var failStreak = 0;
+  var autonomy = data.autonomy || 'off'; // только для темпа шагов; права проверяет сервер по сохранённому диалогу
   var thinking = null;
 
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
@@ -108,7 +110,10 @@
   function addRan(m) {
     var lines = String(m.output || m.content || '').split('\n');
     var long = lines.length > 14;
-    add('term', termHead(m.auto ? 'Команда, без вопроса: режим «' + esc(m.auto) + '»' : m.remembered ? 'Команда, разрешена вами ранее в этом диалоге' : m.confirmed ? 'Команда, подтверждена вами' : 'Команда', m.rc === 0 ? 'ok' : 'bad')
+    var title = m.autonomy
+      ? 'Команда, без вопроса: автоприменение «' + esc(m.autonomy_name || (m.autonomy === 'all_danger' ? 'Все команды' : 'Обычные команды')) + '»'
+      : m.auto ? 'Команда, без вопроса: режим «' + esc(m.auto) + '»' : m.remembered ? 'Команда, разрешена вами ранее в этом диалоге' : m.confirmed ? 'Команда, подтверждена вами' : 'Команда';
+    add('term', termHead(title, m.rc === 0 ? 'ok' : 'bad')
       + '<pre class="ai-cmd">' + esc(m.cmd) + '</pre>'
       + (long ? '<details><summary>Вывод: ' + lines.length + ' строк</summary><pre class="ai-out">' + esc(lines.join('\n')) + '</pre></details>' : '<pre class="ai-out">' + esc(lines.join('\n')) + '</pre>')
       + (m.rc !== 0 ? '<div class="ai-rc">код завершения ' + m.rc + '</div>' : ''));
@@ -120,7 +125,7 @@
   function addConfirm(p) {
     var danger = p.level === 'danger';
     var el = add('term ask' + (danger ? ' danger' : ''), termHead(danger ? 'Опасная команда: нужно ваше решение' : 'Нужно ваше подтверждение', '')
-      + '<pre class="ai-cmd">' + esc(p.cmd) + '</pre><div class="ai-why">' + esc(p.why || '') + (p.mode_note ? '<br>' + esc(p.mode_note) : '') + '</div>'
+      + '<pre class="ai-cmd">' + esc(p.cmd) + '</pre><div class="ai-why">' + esc(p.why || '') + (p.mode_note ? '<br>' + esc(p.mode_note) : '') + (p.autonomy_note ? '<br>' + esc(p.autonomy_note) : '') + '</div>'
       + '<div class="ai-actions"><button type="button" class="btn ' + (danger ? 'danger' : 'primary') + '" data-ok="1">Выполнить</button>'
       + (p.can_remember ? '<button type="button" class="btn" data-ok="1" data-rem="1" title="Именно эта команда, слово в слово, будет выполняться в этом диалоге без вопроса">Выполнить и больше не спрашивать о ней</button>' : '')
       + '<button type="button" class="btn" data-ok="0">Отклонить</button></div>');
@@ -152,6 +157,7 @@
       .then(function (r) { return r.json(); })
       .catch(function () { return { error: 'Нет ответа от панели. Проверьте соединение и повторите.' }; })
       .then(function (res) {
+        if (res && res.autonomy) autonomy = res.autonomy === 'off' ? 'off' : res.autonomy;
         setBusy(false);
         if (res.chat && res.chat !== chatId) {
           chatId = res.chat;
@@ -161,25 +167,43 @@
       });
   }
 
+  function pauseNote(text) {
+    var el = add('note', '<p>' + text + ' <button type="button" class="btn">Продолжить</button></p>');
+    el.querySelector('button').addEventListener('click', function () { el.remove(); steps = 1; failStreak = 0; call('step', {}, handle); });
+  }
+
   function next() {
     steps++;
-    if (steps > 20) {
+    var limit = autonomy === 'off' ? 20 : 100; // при автоприменении 20-й шаг не останавливает, лимит поручения — 100
+    if (steps > limit) {
       steps = 0;
-      var el = add('note', '<p>Помощник сделал 20 шагов подряд. <button type="button" class="btn">Продолжить</button></p>');
-      el.querySelector('button').addEventListener('click', function () { el.remove(); call('step', {}, handle); });
+      pauseNote(autonomy === 'off'
+        ? 'Помощник сделал 20 шагов подряд.'
+        : 'Помощник сделал 100 шагов на одно поручение при автоприменении. Остановился, чтобы не повторять действия без конца.');
       return;
     }
     call('step', {}, handle);
   }
 
   function handle(res) {
-    if (res.error) { addNote(res.error, true); return; }
+    if (res.error) { addNote(res.error, true); return; } // ошибка связи или помощника не запускает следующий шаг сама
     if (res.notice) addNote(res.notice, false); // помощник перешёл на запасное подключение
     if (res.text) addBot(res.text);
     if (res.state === 'ran') addRan(res);
     else if (res.state === 'confirm') { addConfirm(res); return; }
     else if (res.state === 'denied') addDenied(res.cmd);
     else if (res.state === 'disabled') { addDisabled(res.cmd); return; }
+    if (res.state === 'ran' && res.rc !== 0) {
+      failStreak++;
+      if (autonomy !== 'off' && failStreak >= 3) { // три неудачные команды подряд: не крутимся на ошибке
+        failStreak = 0;
+        steps = 0;
+        pauseNote('Три команды подряд завершились с ошибкой. Автоприменение остановлено, чтобы не зациклиться на ошибке.');
+        return;
+      }
+    } else if (res.state === 'ran') {
+      failStreak = 0;
+    }
     if (res.more) next();
     else input.focus();
   }
@@ -266,6 +290,7 @@
     input.value = '';
     input.style.height = '';
     steps = 0;
+    failStreak = 0;
     call('send', { text: text, files: files.map(function (f) { return f.id; }) }, function (res) {
       if (res.error) { addNote(res.error, true); return; }
       next();

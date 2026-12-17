@@ -37,6 +37,20 @@ const AI_ASK_MODES = [
 ];
 const AI_MOST_MINUTES = 60; // самый свободный режим выключается сам
 
+// Автоприменение команд в выбранном диалоге. Уровень хранится только в JSON диалога на сервере.
+const AI_AUTONOMY = [
+    'off' => ['Автоприменение выключено', 'Команды выполняются по обычным правилам панели.'],
+    'all' => ['Обычные команды', 'Чтение и обычные команды выполняются без подтверждения. Опасные операции и чтение файлов с секретами требуют подтверждения.'],
+    'all_danger' => ['Все команды', 'Без подтверждения выполняются все команды. Опасные операции и чтение файлов с секретами тоже выполняются автоматически.'],
+];
+
+/** Сохранённый уровень автоприменения диалога. Для нового, старого или неизвестного значения — off. */
+function ai_chat_autonomy(array $chat): string
+{
+    $level = (string) ($chat['autonomy'] ?? 'off');
+    return isset(AI_AUTONOMY[$level]) ? $level : 'off';
+}
+
 /** Режим по умолчанию для новых диалогов этого пользователя. Самый свободный режим по умолчанию не бывает. */
 function ai_mode_default(?string $set = null): string
 {
@@ -68,7 +82,7 @@ function ai_chat_mode(array &$chat): string
 
 function ai_chat_new(): array
 {
-    return ['id' => bin2hex(random_bytes(6)), 'user' => (string) $_SESSION['user'], 'title' => '', 'time' => time(), 'messages' => [], 'pending' => null, 'mode' => ai_mode_default()];
+    return ['id' => bin2hex(random_bytes(6)), 'user' => (string) $_SESSION['user'], 'title' => '', 'time' => time(), 'messages' => [], 'pending' => null, 'mode' => ai_mode_default(), 'autonomy' => 'off'];
 }
 
 /** Удаляет диалог текущего пользователя вместе с его вложениями. Чужой диалог не трогает. */
@@ -321,7 +335,11 @@ function ai_json(array $d): void
 function ai_run(array &$chat, string $cmd, bool $confirmed, bool $remembered = false, string $auto = ''): array
 {
     @set_time_limit(150);
-    [$rc, $out] = helper(['ai-exec'], (string) json_encode(['cmd' => $cmd, 'confirmed' => $confirmed, 'user' => (string) $_SESSION['user'], 'via' => $auto !== '' ? "mode:$auto" : ($remembered ? 'remembered' : '')]));
+    // Перед каждой командой заново проверяем доступ к диалогу и берём уровень из его сохранённого JSON, не из запроса браузера
+    $stored = ai_chat_load((string) ($chat['id'] ?? ''));
+    $autonomy = $stored !== null ? ai_chat_autonomy($stored) : 'off';
+    [$rc, $out] = helper(['ai-exec'], (string) json_encode(['cmd' => $cmd, 'confirmed' => $confirmed, 'user' => (string) $_SESSION['user'],
+        'via' => $auto !== '' ? "mode:$auto" : ($remembered ? 'remembered' : ''), 'autonomy' => $autonomy]));
     $r = json_decode($out, true);
     if (!is_array($r)) {
         return ['state' => 'error', 'error' => 'Помощник не смог выполнить команду: ' . mb_substr($out, 0, 300)];
@@ -340,17 +358,37 @@ function ai_run(array &$chat, string $cmd, bool $confirmed, bool $remembered = f
             return ai_run($chat, $cmd, true, false, $mode);
         }
         $note = $mode === 'ask' || $r['level'] === 'danger' ? '' : 'Режим «' . AI_ASK_MODES[$mode][0] . '» эту команду не пропускает: ' . ((string) ($r['scope_why'] ?? '') !== '' ? (string) $r['scope_why'] : (isset(AI_ASK_MODES[$scope]) ? 'без вопроса она идёт только в режиме «' . AI_ASK_MODES[$scope][0] . '»' : 'она шире режима')) . '.';
-        $chat['pending'] = ['cmd' => $cmd, 'level' => $r['level'], 'why' => $r['why'], 'can_remember' => $can, 'mode_note' => $note];
-        return ['state' => 'confirm', 'cmd' => $cmd, 'level' => $r['level'], 'why' => $r['why'], 'can_remember' => $can, 'mode_note' => $note];
+        $autoNote = '';
+        if ($autonomy === 'all' && !$confirmed) {
+            $autoNote = 'Автоприменение «' . AI_AUTONOMY['all'][0] . '» эту команду не пропускает: '
+                . (($r['kind'] ?? '') === 'secret' ? 'чтение файлов с секретами' : ($r['level'] === 'danger' ? 'опасная операция' : (string) ($r['why'] ?? ''))) . '. Нужно подтверждение.';
+        }
+        $chat['pending'] = ['cmd' => $cmd, 'level' => $r['level'], 'why' => $r['why'], 'can_remember' => $can, 'mode_note' => $note] + ($autoNote !== '' ? ['autonomy_note' => $autoNote] : []);
+        return ['state' => 'confirm', 'cmd' => $cmd, 'level' => $r['level'], 'why' => $r['why'], 'can_remember' => $can, 'mode_note' => $note] + ($autoNote !== '' ? ['autonomy_note' => $autoNote] : []);
     }
     if ($r['state'] === 'disabled') {
         $chat['messages'][] = ['role' => 'tool', 'cmd' => $cmd, 'state' => 'disabled', 'content' => '', 'rc' => 0];
         return ['state' => 'disabled', 'cmd' => $cmd];
     }
+    $via = (string) ($r['via'] ?? '');
+    $autoLevel = '';
+    if (strpos($via, 'autonomy:') === 0) {
+        $lvl = substr($via, 9);
+        if (isset(AI_AUTONOMY[$lvl]) && $lvl !== 'off' && !$confirmed && $auto === '' && !$remembered) {
+            $autoLevel = $lvl;
+        }
+    } elseif (!$confirmed && !$remembered && $auto === '' && $autonomy !== 'off' && $r['state'] === 'ran') {
+        // совместимость с ответом помощника без поля via: команда без подтверждения при активном автоприменении
+        $autoLevel = $autonomy;
+    }
     $autoName = $auto !== '' ? AI_ASK_MODES[$auto][0] : '';
-    audit('ai: команда' . ($auto !== '' ? " (без вопроса: режим «{$autoName}»)" : ($remembered ? ' (разрешена ранее в диалоге)' : ($confirmed ? ' (подтверждена)' : ''))), $cmd, (int) $r['rc'] === 0);
-    $chat['messages'][] = ['role' => 'tool', 'cmd' => $cmd, 'state' => 'ran', 'content' => (string) $r['output'], 'rc' => (int) $r['rc'], 'confirmed' => $confirmed] + ($remembered ? ['remembered' => true] : []) + ($auto !== '' ? ['auto' => $autoName] : []);
-    return ['state' => 'ran', 'cmd' => $cmd, 'rc' => (int) $r['rc'], 'output' => (string) $r['output'], 'confirmed' => $confirmed, 'remembered' => $remembered, 'auto' => $autoName, 'more' => true];
+    $autoTitle = $autoLevel !== '' ? AI_AUTONOMY[$autoLevel][0] : '';
+    $auditWhat = $autoLevel !== '' ? " (без вопроса: автоприменение «{$autoTitle}»)" : ($auto !== '' ? " (без вопроса: режим «{$autoName}»)" : ($remembered ? ' (разрешена ранее в диалоге)' : ($confirmed ? ' (подтверждена)' : '')));
+    audit('ai: команда' . $auditWhat, $cmd, (int) $r['rc'] === 0);
+    $chat['messages'][] = ['role' => 'tool', 'cmd' => $cmd, 'state' => 'ran', 'content' => (string) $r['output'], 'rc' => (int) $r['rc'], 'confirmed' => $confirmed]
+        + ($remembered ? ['remembered' => true] : []) + ($auto !== '' ? ['auto' => $autoName] : []) + ($autoLevel !== '' ? ['autonomy' => $autoLevel, 'autonomy_name' => $autoTitle] : []);
+    return ['state' => 'ran', 'cmd' => $cmd, 'rc' => (int) $r['rc'], 'output' => (string) $r['output'], 'confirmed' => $confirmed, 'remembered' => $remembered, 'auto' => $autoName, 'more' => true]
+        + ($autoLevel !== '' ? ['autonomy' => $autoLevel, 'autonomy_name' => $autoTitle] : []);
 }
 
 /** Запросы страницы диалога. */
@@ -405,12 +443,12 @@ function ai_api(string $do): void
         }
         $chat['messages'][] = ['role' => 'user', 'content' => $text] + ($files ? ['files' => $files] : []);
         ai_chat_save($chat);
-        ai_json(['chat' => $chat['id'], 'more' => true]);
+        ai_json(['chat' => $chat['id'], 'more' => true, 'autonomy' => ai_chat_autonomy($chat)]);
         return;
     }
     if ($do === 'step') {
         if ($chat['pending']) {
-            ai_json(['chat' => $chat['id']] + ['state' => 'confirm'] + $chat['pending']);
+            ai_json(['chat' => $chat['id'], 'autonomy' => ai_chat_autonomy($chat)] + ['state' => 'confirm'] + $chat['pending']);
             return;
         }
         @set_time_limit(240);
@@ -432,12 +470,13 @@ function ai_api(string $do): void
             $res = ai_run($chat, $cmd, false) + $res;
         }
         ai_chat_save($chat);
+        $res['autonomy'] = ai_chat_autonomy($chat);
         ai_json($res);
         return;
     }
     if ($do === 'decide') {
         if (!$chat['pending']) {
-            ai_json(['chat' => $chat['id'], 'error' => 'Нет команды, ожидающей решения.']);
+            ai_json(['chat' => $chat['id'], 'autonomy' => ai_chat_autonomy($chat), 'error' => 'Нет команды, ожидающей решения.']);
             return;
         }
         $cmd = (string) $chat['pending']['cmd'];
@@ -452,7 +491,7 @@ function ai_api(string $do): void
             $res = ai_run($chat, $cmd, true);
         }
         ai_chat_save($chat);
-        ai_json(['chat' => $chat['id']] + $res);
+        ai_json(['chat' => $chat['id'], 'autonomy' => ai_chat_autonomy($chat)] + $res);
         return;
     }
     if ($do === 'delete') {
@@ -547,6 +586,42 @@ function page_ai(): void
         $_SESSION['flash_chat_bad'] = $err !== '';
         header('Location: ?p=ai&c=' . rawurlencode((string) $ch['id']));
         exit;
+    } elseif ($op === 'chat_autonomy_on' || $op === 'chat_autonomy_off') { // автоприменение команд только в выбранном диалоге
+        $id = (string) ($_POST['id'] ?? '');
+        $ch = $id === '' ? ai_chat_new() : ai_chat_load($id);
+        if (!$ch) {
+            $_SESSION['flash_chat'] = 'Диалог не найден. Автоприменение не изменено.';
+            $_SESSION['flash_chat_bad'] = true;
+            header('Location: ?p=ai');
+            exit;
+        }
+        $err = '';
+        if ($op === 'chat_autonomy_on') { // включение и повышение уровня — только после проверки пароля администратора
+            $level = !empty($_POST['danger']) ? 'all_danger' : 'all';
+            session_write_close();
+            $r = helper(['ai-pass-check'], (string) json_encode(['login' => (string) $_SESSION['user'], 'password' => (string) ($_POST['password'] ?? '')]));
+            session_start();
+            $err = $r[0] === 0 ? '' : trim($r[1]);
+            if ($err === '') {
+                $ch['autonomy'] = $level;
+                ai_chat_save($ch);
+                audit('ai: автоприменение', 'включено: уровень ' . $level . ' (' . AI_AUTONOMY[$level][0] . ')', true);
+                $flash = 'Автоприменение включено: уровень ' . $level . ' — ' . AI_AUTONOMY[$level][0]
+                    . ($level === 'all' ? '. Опасные операции и чтение файлов с секретами требуют подтверждения.' : '. Опасные операции и чтение файлов с секретами выполняются без подтверждения.');
+            } else {
+                audit('ai: автоприменение', 'не включено: пароль не подошёл', false);
+                $flash = 'Автоприменение не изменено. ' . $err;
+            }
+        } else { // отключение — без пароля; текущая команда завершится, следующая пойдёт по прежним правилам
+            $ch['autonomy'] = 'off';
+            ai_chat_save($ch);
+            audit('ai: автоприменение выключено', 'уровень off', true);
+            $flash = 'Автоприменение выключено. Со следующей команды действуют прежние правила.';
+        }
+        $_SESSION['flash_chat'] = $flash;
+        $_SESSION['flash_chat_bad'] = $err !== '';
+        header('Location: ?p=ai' . ($id === '' && $err !== '' ? '' : '&c=' . rawurlencode((string) $ch['id'])));
+        exit;
     } elseif ($op === 'chat_allow_clear') { // забыть команды, разрешённые в диалоге без вопроса
         $ch = ai_chat_load((string) ($_POST['id'] ?? ''));
         if ($ch) {
@@ -584,7 +659,8 @@ function page_ai(): void
 
     if (!$setup && $c['configured']) {
         $chat = ai_chat_load((string) ($_GET['c'] ?? ''));
-        $data = ['chat' => $chat ? ['id' => $chat['id'], 'messages' => $chat['messages'], 'pending' => $chat['pending']] : null, 'exec' => $c['exec'], 'user' => (string) $_SESSION['user']];
+        $autonomy = ai_chat_autonomy($chat ?? []);
+        $data = ['chat' => $chat ? ['id' => $chat['id'], 'messages' => $chat['messages'], 'pending' => $chat['pending']] : null, 'exec' => $c['exec'], 'user' => (string) $_SESSION['user'], 'autonomy' => $autonomy];
         $list = ai_chat_list();
         if (isset($_SESSION['flash_chat'])) {
             echo '<p class="' . (!empty($_SESSION['flash_chat_bad']) ? 'alert' : 'ok-msg') . '">' . e((string) $_SESSION['flash_chat']) . '</p>';
@@ -610,14 +686,44 @@ function page_ai(): void
                         . '<label>Пароль пользователя ' . e((string) $_SESSION['user']) . '<input type="password" name="password" required autocomplete="off"></label>' : '') . '</div>'
                     . ($id === $mode ? '' : '<button class="btn' . ($id === 'most' ? '' : ' primary') . '" type="submit">Выбрать</button>') . '</form>';
             }
-            $modeHtml .= '<p class="ai-mode-foot">Красные команды и чтение файлов с паролями спрашиваются всегда, в любом режиме. <a href="?p=help#ai-modes">Подробнее о режимах</a></p></div></details>';
+            $modeHtml .= '<p class="ai-mode-foot">Красные команды и чтение файлов с паролями спрашиваются в любом из режимов вопросов, пока в диалоге не включено автоприменение с опасными операциями (all_danger). <a href="?p=help#ai-modes">Подробнее о режимах</a></p></div></details>';
+        }
+        // Автоприменение команд в выбранном диалоге: включается паролем, отключается одной кнопкой
+        $autoHtml = '';
+        if ($c['exec']) {
+            $aid = (string) ($chat['id'] ?? '');
+            $autoLabel = $autonomy === 'off' ? 'Разрешить все' : 'Автоприменение: ' . AI_AUTONOMY[$autonomy][0] . ' (' . $autonomy . ')';
+            $autoHtml = '<details class="ai-autonomy ai-autonomy-' . $autonomy . '"><summary class="btn danger" title="Выполнять команды в этом диалоге без подтверждения">' . e($autoLabel) . '</summary><div class="ai-autonomy-panel">';
+            if ($autonomy === 'off') {
+                $autoHtml .= '<p><b>Разрешить выполнять команды в этом диалоге без подтверждения?</b> Обычные команды, меняющие сервер, будут выполняться сразу. Опасные операции и чтение файлов с секретами требуют подтверждения, пока вы не отметите галочку ниже.</p>'
+                    . '<form method="post" action="?p=ai" class="ai-autonomy-form" autocomplete="off">' . csrf_field()
+                    . '<input type="hidden" name="op" value="chat_autonomy_on"><input type="hidden" name="id" value="' . e($aid) . '">'
+                    . '<label>Пароль пользователя ' . e((string) $_SESSION['user']) . '<input type="password" name="password" required autocomplete="off"></label>'
+                    . '<label class="ai-autonomy-check"><input type="checkbox" name="danger" value="1"> Разрешить также опасные операции и чтение файлов с секретами</label>'
+                    . '<button class="btn danger" type="submit">Подтвердить</button></form>';
+            } else {
+                $autoHtml .= '<p><b>Активный уровень: ' . e($autonomy) . ' — ' . e(AI_AUTONOMY[$autonomy][0]) . '.</b> ' . e(AI_AUTONOMY[$autonomy][1]) . '</p>'
+                    . '<p class="ai-autonomy-warn">Уровень хранится в этом диалоге до отключения или удаления диалога.</p>';
+                if ($autonomy === 'all') {
+                    $autoHtml .= '<form method="post" action="?p=ai" class="ai-autonomy-form" autocomplete="off">' . csrf_field()
+                        . '<input type="hidden" name="op" value="chat_autonomy_on"><input type="hidden" name="id" value="' . e($aid) . '">'
+                        . '<p><b>Повысить уровень до all_danger.</b> Тогда опасные операции и чтение файлов с секретами тоже будут выполняться без подтверждения.</p>'
+                        . '<label>Пароль пользователя ' . e((string) $_SESSION['user']) . '<input type="password" name="password" required autocomplete="off"></label>'
+                        . '<label class="ai-autonomy-check"><input type="checkbox" name="danger" value="1"> Разрешить также опасные операции и чтение файлов с секретами</label>'
+                        . '<button class="btn danger" type="submit">Подтвердить</button></form>';
+                }
+                $autoHtml .= '<form method="post" action="?p=ai" class="ai-del">' . csrf_field() . '<input type="hidden" name="op" value="chat_autonomy_off"><input type="hidden" name="id" value="' . e($aid) . '">'
+                    . '<button class="btn" type="submit">Отключить автоприменение</button></form>'
+                    . '<p class="ai-autonomy-foot">Отключается без пароля. Текущая команда завершится, со следующей действуют прежние правила.</p>';
+            }
+            $autoHtml .= '</div></details>';
         }
         $del = function (string $id, string $label, string $cls, string $ask): string { // кнопка удаления с подтверждением
             return '<form method="post" action="?p=ai" class="ai-del" data-confirm="' . e($ask) . '">' . csrf_field() . '<input type="hidden" name="op" value="' . ($id === '' ? 'chat_del_all' : 'chat_del') . '">'
                 . ($id === '' ? '' : '<input type="hidden" name="id" value="' . e($id) . '">') . '<button class="' . $cls . '" type="submit"' . ($label === '×' ? ' title="Удалить диалог" aria-label="Удалить диалог"' : '') . '>' . $label . '</button></form>';
         };
         echo '<div class="ai-bar"><span class="ai-model" title="Поставщик и модель">' . icon('ai', 'violet', 20) . e($c['provider_name']) . ' · <b>' . e($c['model']) . '</b></span>'
-            . '<span class="badge ' . ($c['exec'] ? 'ok' : 'none') . '">' . ($c['exec'] ? 'Видит сервер и выполняет команды' : 'Только советы') . '</span>' . $modeHtml . '<span class="grow"></span>'
+            . '<span class="badge ' . ($c['exec'] ? 'ok' : 'none') . '">' . ($c['exec'] ? 'Видит сервер и выполняет команды' : 'Только советы') . '</span>' . $modeHtml . $autoHtml . '<span class="grow"></span>'
             . ($list ? '<details class="ai-history"><summary class="btn">Прежние диалоги <span class="ai-count">' . count($list) . '</span></summary><ul>' . implode('', array_map(function ($x) use ($del) {
                 return '<li><a href="?p=ai&amp;c=' . e($x['id']) . '">' . e($x['title']) . '<small>' . date('d.m H:i', $x['time']) . '</small></a>'
                     . $del((string) $x['id'], '×', 'ai-del-x', 'Удалить диалог «' . mb_substr((string) $x['title'], 0, 60) . '»? Вернуть его будет нельзя.') . '</li>';

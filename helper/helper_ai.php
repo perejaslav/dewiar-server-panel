@@ -726,9 +726,28 @@ function ai_ask(array $c, array $msgs, bool $hasImages): array
 
 /* ---------- Оценка команды: можно ли выполнить её без подтверждения ---------- */
 
+// Уровни автоприменения в диалоге: off — прежние правила, all — обычные команды, all_danger — ещё и опасные с секретами
+const AI_AUTONOMY = ['off' => 0, 'all' => 1, 'all_danger' => 2];
+
 const AI_SECRET_RE = '~(/etc/(shadow|gshadow|sudoers|ssl/private|dewiar-panel|exim4/passwd|dovecot/(users|passwd)|proftpd/.*passwd|mysql/debian\.cnf|letsencrypt/(live|archive|accounts))'
     . '|/\.ssh/|id_(rsa|ed25519|ecdsa|dsa)|ssh_host_\w+_key|\.(key|pem|p12|pfx|kdbx)\b|privkey|\.env\b|wp-config|configuration\.php|config\.(inc\.)?php|settings(\.local)?\.php|local\.xml|parameters\.ya?ml'
     . '|\.my\.cnf|\.pgpass|\.netrc|\.git-credentials|\.htpasswd|\.docker/config\.json|\.aws/|\.acme\.sh/|account\.conf|_history\b|/proc/\d+/environ|/proc/self/environ|\bpasswd\b.*ftp|ftpd\.passwd)~i';
+
+// Типичные пути с секретами: по ним проверяется, не попадёт ли под шаблон файл с паролями или ключами
+const AI_SECRET_SAMPLES = [
+    '/etc/shadow', '/etc/gshadow', '/etc/sudoers', '/etc/ssl/private/key', '/etc/dewiar-panel/config', '/etc/exim4/passwd',
+    '/etc/dovecot/users', '/etc/dovecot/passwd', '/etc/proftpd/proftpd.passwd', '/etc/mysql/debian.cnf',
+    '/etc/letsencrypt/live/example/key', '/etc/letsencrypt/archive/example/key', '/etc/letsencrypt/accounts/example/key',
+    '/root/.ssh/id_rsa', '/root/.ssh/id_ed25519', '/root/.ssh/authorized_keys', '/root/.bash_history', '/root/.my.cnf',
+    '/root/.pgpass', '/root/.netrc', '/root/.git-credentials', '/root/.htpasswd', '/root/.env', '/root/wp-config.php',
+    '/root/configuration.php', '/root/config.php', '/root/config.inc.php', '/root/settings.php', '/root/settings.local.php',
+    '/root/local.xml', '/root/parameters.yaml', '/root/server.key', '/root/cert.pem', '/root/.docker/config.json',
+    '/root/.aws/credentials', '/root/.acme.sh/account.conf', '/root/accounts/account.conf',
+    '/home/user/.ssh/id_rsa', '/home/user/.bash_history', '/home/user/.my.cnf', '/home/user/.env', '/home/user/wp-config.php',
+    '/home/user/configuration.php', '/home/user/config.php', '/var/www/site/wp-config.php', '/var/www/site/configuration.php',
+    '/var/www/site/config.php', '/var/www/site/config.inc.php', '/var/www/site/settings.php', '/var/www/site/.env',
+    '/var/www/site/server.key', '/proc/1/environ', '/proc/self/environ',
+];
 
 /** Собирает полный путь из каталога и аргумента команды и убирает из него «.» и «..»: так «cd /etc && cat shadow» не обходит проверку. */
 function ai_full_path(string $cwd, string $tok): string
@@ -745,22 +764,505 @@ function ai_full_path(string $cwd, string $tok): string
     return ($p[0] === '/' ? '/' : '') . implode('/', $out);
 }
 
+/** Варианты пути из одного аргумента: сам аргумент, значение после «=» и путь внутри ключа вида -f/etc/shadow. */
+function ai_path_candidates(string $tok): array
+{
+    $t = trim(str_replace(["'", '"', '\\'], '', $tok), " \t\n\r()<>;|&,");
+    if ($t === '') {
+        return [];
+    }
+    $vals = [$t];
+    if (strpos($t, '=') !== false) {
+        $vals[] = substr($t, (int) strrpos($t, '=') + 1);
+    }
+    if ($t[0] === '-' && strpos($t, '/') !== false && preg_match('~(/[^\s=]*)~', $t, $m)) {
+        $vals[] = $m[1];
+    }
+    $out = [];
+    foreach ($vals as $v) {
+        $v = trim($v, " \t\n\r()<>;|&,'\"");
+        if ($v === '' || $v === '-' || $v === '--') {
+            continue;
+        }
+        if ($v[0] === '-' && strpos($v, '=') === false && strpos($v, '/') === false) {
+            continue;
+        }
+        $out[] = $v;
+    }
+    return array_values(array_unique($out));
+}
+
+/** Переводит шаблон пути с * ? [..] {..} в регулярное выражение. */
+function ai_glob_regex(string $glob): string
+{
+    $re = '';
+    $n = strlen($glob);
+    for ($i = 0; $i < $n; $i++) {
+        $ch = $glob[$i];
+        if ($ch === '*') {
+            if (($glob[$i + 1] ?? '') === '*') {
+                $re .= '.*';
+                $i++;
+            } else {
+                $re .= '[^/]*';
+            }
+        } elseif ($ch === '?') {
+            $re .= '[^/]';
+        } elseif ($ch === '[' && ($j = strpos($glob, ']', $i + 1)) !== false) {
+            $cls = substr($glob, $i + 1, $j - $i - 1);
+            if ($cls !== '' && $cls[0] === '!') {
+                $cls = '^' . substr($cls, 1);
+            }
+            $re .= '[' . $cls . ']';
+            $i = $j;
+        } elseif ($ch === '{' && ($j = strpos($glob, '}', $i + 1)) !== false) {
+            $opts = explode(',', substr($glob, $i + 1, $j - $i - 1));
+            $re .= '(?:' . implode('|', array_map(function ($x) {
+                return preg_quote($x, '~');
+            }, $opts)) . ')';
+            $i = $j;
+        } else {
+            $re .= preg_quote($ch, '~');
+        }
+    }
+    return '~^' . $re . '$~';
+}
+
+/** Может ли путь с шаблоном указывать на файл с паролями или ключами. */
+function ai_glob_is_secret(string $full): bool
+{
+    $re = ai_glob_regex($full);
+    foreach (AI_SECRET_SAMPLES as $sample) {
+        if (preg_match($re, $sample)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Указывает ли один аргумент (в том числе относительный путь или шаблон) на секрет. */
+function ai_path_is_secret(string $cwd, string $tok): bool
+{
+    foreach (ai_path_candidates($tok) as $cand) {
+        $full = ai_full_path($cwd, $cand);
+        if (preg_match(AI_SECRET_RE, $full)) {
+            return true;
+        }
+        if (preg_match('~[*?\[{]~', $full) && ai_glob_is_secret($full)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Ищет секретные пути во всей строке с учётом cd, относительных путей, кавычек, ключей и шаблонов. */
+function ai_secret_scan(string $cmd): bool
+{
+    if (preg_match(AI_SECRET_RE, $cmd)) {
+        return true;
+    }
+    $cwd = '/root';
+    foreach (preg_split('~\|\||&&|[|;\n\r]~', $cmd) ?: [] as $part) {
+        $tokens = preg_split('~\s+~', trim($part)) ?: [];
+        foreach ($tokens as $i => $tok) {
+            $norm = trim(str_replace(["'", '"', '\\'], '', $tok), " \t\n\r()<>;|&,");
+            if ($norm === 'cd') {
+                $next = trim(str_replace(["'", '"', '\\'], '', $tokens[$i + 1] ?? ''), " \t\n\r()<>;|&,");
+                if ($next !== '') {
+                    $cwd = $next === '-' ? '' : ai_full_path($cwd, $next === '~' ? '~' : $next);
+                }
+                continue;
+            }
+            if (ai_path_is_secret($cwd, $tok)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/** Достаёт вложенные команды: $(...), <(...), `...`, bash -c «...», eval «...», а также простые подоболочки в скобках. */
+function ai_nested_commands(string $cmd): array
+{
+    $out = [];
+    $n = strlen($cmd);
+    $scanParen = function (int $start) use ($cmd, $n): ?int {
+        $depth = 1;
+        $q = null;
+        for ($j = $start; $j < $n; $j++) {
+            $ch = $cmd[$j];
+            if ($q !== null) {
+                if ($ch === $q && ($q === "'" || $cmd[$j - 1] !== '\\')) {
+                    $q = null;
+                }
+                continue;
+            }
+            if ($ch === "'" || $ch === '"') {
+                $q = $ch;
+            } elseif ($ch === '(') {
+                $depth++;
+            } elseif ($ch === ')') {
+                $depth--;
+                if ($depth === 0) {
+                    return $j;
+                }
+            }
+        }
+        return null;
+    };
+    for ($i = 0; $i < $n; $i++) {
+        $ch = $cmd[$i];
+        $prev = $i > 0 ? $cmd[$i - 1] : '';
+        if ($ch === '$' && ($cmd[$i + 1] ?? '') === '(' && $prev !== '\\' && ($cmd[$i + 2] ?? '') !== '(') {
+            if (($j = $scanParen($i + 2)) !== null) {
+                $out[] = substr($cmd, $i + 2, $j - $i - 2);
+                $i = $j;
+            }
+        } elseif (($ch === '<' || $ch === '>') && ($cmd[$i + 1] ?? '') === '(' && $prev !== '\\') {
+            if (($j = $scanParen($i + 2)) !== null) {
+                $out[] = substr($cmd, $i + 2, $j - $i - 2);
+                $i = $j;
+            }
+        } elseif ($ch === '(' && ($prev === '' || preg_match('~[\s;|&]~', $prev)) && ($cmd[$i + 1] ?? '') !== '(') {
+            if (($j = $scanParen($i + 1)) !== null) {
+                $out[] = substr($cmd, $i + 1, $j - $i - 1);
+                $i = $j;
+            }
+        } elseif ($ch === '`') {
+            $j = strpos($cmd, '`', $i + 1);
+            if ($j !== false) {
+                $out[] = substr($cmd, $i + 1, $j - $i - 1);
+                $i = $j;
+            }
+        }
+    }
+    if (preg_match_all('~\b(?:bash|sh|dash|zsh|ksh)\b(?:\s+-\S+)*?\s+-[A-Za-z]*c[A-Za-z]*\s+(?:\'([^\']*)\'|"([^"]*)"|(\S+))~s', $cmd, $m, PREG_SET_ORDER)) {
+        foreach ($m as $x) {
+            $v = ($x[1] ?? '') !== '' ? $x[1] : (($x[2] ?? '') !== '' ? $x[2] : ($x[3] ?? ''));
+            if (trim($v) !== '') {
+                $out[] = $v;
+            }
+        }
+    }
+    if (preg_match_all('~\beval\s+(?:\'([^\']*)\'|"([^"]*)"|(\S+))~s', $cmd, $m, PREG_SET_ORDER)) {
+        foreach ($m as $x) {
+            $v = ($x[1] ?? '') !== '' ? $x[1] : (($x[2] ?? '') !== '' ? $x[2] : ($x[3] ?? ''));
+            if (trim($v) !== '') {
+                $out[] = $v;
+            }
+        }
+    }
+    return array_values(array_unique(array_filter($out, function ($x) {
+        return trim($x) !== '';
+    })));
+}
+
+/** Каталоги, чтение которых нельзя считать безопасным: в них могут быть пароли, ключи и настройки. */
+const AI_SENSITIVE_ROOTS = ['/etc', '/root', '/home', '/var/www', '/srv/www', '/usr/local/etc', '/opt/dewiar-panel', '/opt/dewiar', '/var/lib/dewiar'];
+
+function ai_in_sensitive_root(string $full): bool
+{
+    foreach (AI_SENSITIVE_ROOTS as $root) {
+        if ($full === $root || strpos($full, $root . '/') === 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Проверяет очевидно разрушительные операции по всей строке: аргументы, конвейеры и вложенные команды. */
+function ai_is_danger_cmd(string $cmd): bool
+{
+    $s = trim($cmd);
+    if ($s === '') {
+        return false;
+    }
+    // Удаление файлов и каталогов, в том числе через find -delete, -exec и xargs.
+    if (preg_match('~\b(?:rm|rmdir|unlink|shred)\b|\bfind\b[^|;&\n]*-delete\b|\bxargs\b[^|;&\n]*\b(?:rm|rmdir|unlink|shred)\b~i', $s)) {
+        return true;
+    }
+    // Разрушительные SQL-операции и очистка хранилищ.
+    if (preg_match('~\b(?:drop\s+(?:database|schema|table|index|view|user|role|trigger|procedure|function)|truncate(?:\s+table)?|delete\s+from|dropdb|dropdatabase)\b'
+        . '|\b(?:mysqladmin|mariadb-admin)\b[^|;&\n]*\b(?:drop|shutdown)\b|\bredis-cli\b[^|;&\n]*\b(?:flushall|flushdb|shutdown)\b~i', $s)) {
+        return true;
+    }
+    // Изменение правил брандмауэра.
+    if (preg_match('~\b(?:iptables|ip6tables)\b[^|;&\n]*(?:\s-[AIRDPFXZ]|--(?:append|insert|delete|policy|flush|replace|zero|new-chain|delete-chain)\b)'
+        . '|\b(?:iptables-restore|ip6tables-restore)\b|\bnft\b[^|;&\n]*\b(?:add|delete|insert|replace|flush|destroy|create)\b'
+        . '|\bufw\s+(?!status\b|show\b|app\s+list\b)[a-z]'
+        . '|\bfirewall-cmd\b[^|;&\n]*--(?:add|remove|delete|reload|panic|complete-reload|set|change|new|runtime-to-permanent)\b'
+        . '|\b(?:fail2ban-client|cscli)\b[^|;&\n]*\b(?:stop|restart|reload|ban|unban|flush|delete|set|add)\b~i', $s)) {
+        return true;
+    }
+    // Изменение пользователей, групп и привилегий (только как команда, а не имя файла вроде /etc/passwd).
+    $cmdPos = '(?:^|[;&|(\n`])\s*(?:(?:sudo|command|exec|env|nohup|time|nice|stdbuf|timeout)\s+(?:-\S+\s+)*|xargs\s+(?:-\S+\s+)*|find\b[^|;&\n]*-exec\s+)*';
+    if (preg_match('~' . $cmdPos . '(?:usermod|useradd|adduser|deluser|userdel|groupadd|groupmod|groupdel|addgroup|delgroup|gpasswd|chage|chfn|chsh|vipw|vigr|setcap|setpriv|newusers|passwd|chpasswd)\b~i', $s)) {
+        return true;
+    }
+    // Рекурсивное изменение прав и правка системных каталогов.
+    if (preg_match('~\b(?:chmod|chown|chgrp|setfacl)\b[^|;&\n]*(?:\s-[A-Za-z]*R[A-Za-z]*\b|\s--recursive\b)~i', $s)) {
+        return true;
+    }
+    if (preg_match('~\b(?:chmod|chown|chgrp)\b[^|;&\n]*(?:/(?:etc|root|usr|bin|sbin|lib|boot|dev|proc|sys)(?:/|\s|$)|\s/(?:\s|$)|\s(?:777|666|4755|2755)\b)~i', $s)) {
+        return true;
+    }
+    // Запись в системные файлы и устройства, выгрузка модулей.
+    if (preg_match('~(?:^|[^<])>\s*/(?:etc|boot|root|proc|sys|dev/(?:sd|nvme|vd|hd))(?:/|\s|$)~i', $s)
+        || preg_match('~\b(?:tee|cp|mv|install|truncate)\b[^|;&\n]*\s/(?:etc|boot|proc|sys|dev/(?:sd|nvme|vd|hd))(?:/|\s|$)~i', $s)
+        || preg_match('~\b(?:rmmod|modprobe\s+-r)\b~i', $s)) {
+        return true;
+    }
+    return false;
+}
+
+function ai_secret_read_reason(): string
+{
+    return 'Команда читает файл или каталог, где могут быть пароли, ключи или настройки. Его содержимое уйдёт поставщику ИИ (явные пароли и ключи будут скрыты).';
+}
+
+/** Можно ли гарантировать, что чтение этого пути не заденет секреты. */
+function ai_read_path_unsafe(string $cwd, string $tok): bool
+{
+    foreach (ai_path_candidates($tok) as $cand) {
+        $full = ai_full_path($cwd, $cand);
+        if (ai_in_sensitive_root($full) || preg_match(AI_SECRET_RE, $full)) {
+            return true;
+        }
+        if (preg_match('~[*?\[{]~', $full) && (ai_glob_is_secret($full) || ai_in_sensitive_root($full))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Ищет чтение потенциальных секретов: рекурсивный поиск и обход каталогов, чтение /etc, /root, /home,
+ * каталогов сайтов и конфигураций, относительные пути и шаблоны. Возвращает причину или пустую строку.
+ */
+function ai_secret_read_scan(string $cmd): string
+{
+    $readProgs = ['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'zgrep', 'zcat', 'rg', 'ag', 'ack', 'sed', 'awk', 'gawk', 'mawk',
+        'strings', 'xxd', 'od', 'hexdump', 'base64', 'base32', 'jq', 'yq', 'diff', 'cmp', 'ls', 'tree', 'stat', 'file', 'du', 'find', 'tar', 'zip', 'unzip', '7z',
+        'cp', 'rsync', 'scp', 'gzip', 'gunzip', 'bzip2', 'xz', 'zstd', 'dd', 'cpio'];
+    $patternProgs = ['grep', 'egrep', 'fgrep', 'zgrep', 'sed', 'awk', 'gawk', 'mawk', 'jq', 'yq'];
+    $cwd = '/root';
+    foreach (preg_split('~\|\||&&|[|;\n\r]~', $cmd) ?: [] as $part) {
+        $tokens = preg_split('~\s+~', trim($part)) ?: [];
+        $clean = array_map(function ($t) {
+            return trim(str_replace(["'", '"', '\\'], '', (string) $t), " \t\n\r()<>;|&,");
+        }, $tokens);
+        $idx = 0;
+        while ($idx < count($clean)) {
+            $t = $clean[$idx];
+            if ($t === '' || preg_match('~^[A-Za-z_][A-Za-z0-9_]*=~', $t)
+                || in_array($t, ['sudo', 'doas', 'env', 'command', 'nohup', 'time', 'nice', 'ionice'], true)) {
+                $idx++;
+                continue;
+            }
+            if ($t === 'timeout' && isset($clean[$idx + 1])) {
+                $idx += 2;
+                continue;
+            }
+            break;
+        }
+        if ($idx >= count($clean)) {
+            continue;
+        }
+        $prog = basename($clean[$idx]);
+        $args = array_slice($clean, $idx + 1);
+        if ($prog === 'cd') {
+            $next = $args[0] ?? '';
+            if ($next !== '') {
+                $cwd = $next === '-' ? '' : ai_full_path($cwd, $next === '~' ? '~' : $next);
+            }
+            continue;
+        }
+        if ($prog === 'xargs') {
+            foreach ($args as $a) {
+                if ($a === '' || $a[0] === '-') {
+                    continue;
+                }
+                if (in_array(basename($a), $readProgs, true)) {
+                    return ai_secret_read_reason();
+                }
+                break;
+            }
+            continue;
+        }
+        if (!in_array($prog, $readProgs, true)) {
+            continue;
+        }
+        // Рекурсивные команды и обход каталогов не дают гарантии отсутствия секретов.
+        if (in_array($prog, ['find', 'rg', 'ag', 'ack', 'tree', 'du'], true)) {
+            return ai_secret_read_reason();
+        }
+        $needVal = [];
+        if (in_array($prog, ['head', 'tail'], true)) {
+            $needVal = ['-n', '-c', '--lines', '--bytes'];
+        } elseif (in_array($prog, ['grep', 'egrep', 'fgrep', 'zgrep'], true)) {
+            $needVal = ['-e', '--regexp', '-f', '--file', '-m', '--max-count', '-A', '-B', '-C', '--after-context', '--before-context', '--context', '-d', '--directories', '--include', '--exclude'];
+        } elseif ($prog === 'sed') {
+            $needVal = ['-e', '--expression', '-f', '--file'];
+        } elseif (in_array($prog, ['awk', 'gawk', 'mawk'], true)) {
+            $needVal = ['-F', '-v', '-f', '--field-separator', '--assign', '--file'];
+        } elseif (in_array($prog, ['jq', 'yq'], true)) {
+            $needVal = ['--arg', '--argjson', '-f', '--from-file', '--slurpfile', '--rawfile', '--indent'];
+        } elseif ($prog === 'tar') {
+            $needVal = ['-f', '--file', '-C', '--directory', '-T', '--files-from', '-X', '--exclude-from'];
+        } elseif ($prog === 'zip') {
+            $needVal = ['-x', '-i', '-P', '-b', '-n', '-t'];
+        } elseif ($prog === 'unzip') {
+            $needVal = ['-d', '-P'];
+        } elseif ($prog === 'cp') {
+            $needVal = ['-t', '--target-directory', '-S', '--suffix'];
+        } elseif ($prog === 'rsync') {
+            $needVal = ['-e', '--rsh', '--exclude', '--include', '--exclude-from', '--files-from', '-f', '--filter', '--log-file'];
+        } elseif ($prog === 'scp') {
+            $needVal = ['-P', '-i', '-o', '-F', '-c', '-l'];
+        } elseif (in_array($prog, ['gzip', 'gunzip', 'bzip2', 'xz', 'zstd'], true)) {
+            $needVal = ['-S', '--suffix'];
+        }
+        $recursive = false;
+        $paths = [];
+        $skipNext = false;
+        $prevOpt = '';
+        $patternSkipped = false;
+        foreach ($args as $a) {
+            if ($a === '') {
+                continue;
+            }
+            if ($skipNext) {
+                $skipNext = false;
+                if (in_array($prevOpt, ['-f', '--file'], true) && ai_read_path_unsafe($cwd, $a)) {
+                    return ai_secret_read_reason();
+                }
+                continue;
+            }
+            if ($a[0] === '-') {
+                if (preg_match('~^-[A-Za-z]*[rR][A-Za-z]*$~', $a) || in_array($a, ['--recursive', '--dereference-recursive'], true)
+                    || (in_array($prog, ['cp', 'rsync'], true) && preg_match('~^-[A-Za-z]*a[A-Za-z]*$~', $a))) {
+                    $recursive = true;
+                }
+                if (strpos($a, '=') !== false) {
+                    $val = substr($a, (int) strpos($a, '=') + 1);
+                    if ($val !== '' && ai_read_path_unsafe($cwd, $val)) {
+                        return ai_secret_read_reason();
+                    }
+                }
+                if (in_array($a, $needVal, true)) {
+                    $skipNext = true;
+                    $prevOpt = $a;
+                }
+                continue;
+            }
+            if (!$patternSkipped && in_array($prog, $patternProgs, true)) {
+                $patternSkipped = true;
+                continue;
+            }
+            if (preg_match('~^\d+$~', $a)) {
+                continue;
+            }
+            $paths[] = $a;
+        }
+        if ($recursive) {
+            return ai_secret_read_reason();
+        }
+        if (!$paths && in_array($prog, ['ls', 'tree', 'du'], true)) {
+            $paths[] = '.';
+        }
+        foreach ($paths as $p) {
+            if (ai_read_path_unsafe($cwd, $p)) {
+                return ai_secret_read_reason();
+            }
+        }
+    }
+    return '';
+}
+
 /** Возвращает ['read'|'confirm'|'danger', пояснение, вид]. Вид «secret» — команда читает файл с паролями: такое решение панель не запоминает. */
 function ai_classify(string $cmd): array
 {
+    return ai_classify_guard(trim($cmd), 0);
+}
+
+/**
+ * Оценка с учётом вложенных команд: опасное действие или доступ к секрету внутри подстановки, конвейера
+ * или скрипта поднимает риск всей команды, а неясные последствия не понижают его до простого чтения.
+ */
+function ai_classify_guard(string $cmd, int $depth): array
+{
+    if ($cmd === '' || strlen($cmd) > 4000) {
+        return ['confirm', 'Команда пустая или слишком длинная.', '', 'uncertain'];
+    }
+    if ($depth > 8) {
+        return ['confirm', 'Слишком сложная вложенная команда: по тексту не видно, что она сделает.', '', 'uncertain'];
+    }
+    $res = ai_classify_base($cmd);
+    if ($res[0] === 'danger') {
+        return $res; // опасное действие важнее всего остального
+    }
+    $hasSecret = ($res[2] ?? '') === 'secret';
+    $secretWhy = $hasSecret ? $res[1] : '';
+    $risk = $res[0];
+    $why = $res[1];
+    $uncertain = ($res[3] ?? '') === 'uncertain';
+    if ($depth <= 8) {
+        foreach (ai_nested_commands($cmd) as $inner) {
+            $r = ai_classify_guard($inner, $depth + 1);
+            if ($r[0] === 'danger') {
+                return $r;
+            }
+            if (($r[2] ?? '') === 'secret') {
+                $hasSecret = true;
+                $secretWhy = $secretWhy !== '' ? $secretWhy : $r[1];
+            }
+            if (($r[3] ?? '') === 'uncertain') {
+                $uncertain = true;
+            }
+            if ($r[0] === 'confirm' && $risk === 'read') {
+                $risk = 'confirm';
+                if ($why === '') {
+                    $why = $r[1];
+                }
+            }
+        }
+    }
+    if (!$hasSecret && ai_secret_scan($cmd)) {
+        $hasSecret = true;
+        $secretWhy = 'Команда читает файл, в котором могут быть пароли или ключи. Его содержимое уйдёт поставщику ИИ (явные пароли и ключи будут скрыты).';
+    }
+    if (!$hasSecret) {
+        $readWhy = ai_secret_read_scan($cmd);
+        if ($readWhy !== '') {
+            $hasSecret = true;
+            $secretWhy = $readWhy;
+        }
+    }
+    if ($hasSecret) {
+        return ['confirm', $secretWhy !== '' ? $secretWhy : 'Команда читает файл, в котором могут быть пароли или ключи. Его содержимое уйдёт поставщику ИИ (явные пароли и ключи будут скрыты).', 'secret'];
+    }
+    return [$risk, $why, $res[2] ?? '', $uncertain ? 'uncertain' : ''];
+}
+
+function ai_classify_base(string $cmd): array
+{
     $cmd = trim($cmd);
     if ($cmd === '' || strlen($cmd) > 4000) {
-        return ['confirm', 'Команда пустая или слишком длинная.'];
+        return ['confirm', 'Команда пустая или слишком длинная.', '', 'uncertain'];
     }
-    if (preg_match('~\brm\s+(-[a-zA-Z]*\s+)*(--no-preserve-root\s+)?(/|/\*|/(etc|var|usr|home|root|boot|bin|lib|opt|srv)/?\*?)(\s|$)|\bmkfs|\bdd\b.*\bof=/dev/|>\s*/dev/(sd|nvme|vd|xvd)|\b(shutdown|poweroff|halt|reboot)\b|\binit\s+[06]\b'
-        . '|\b(wipefs|fdisk|parted|sgdisk)\b|:\(\)\s*\{|\b(curl|wget)\b[^|;]*\|\s*(sudo\s+)?(ba|z|da)?sh\b|\bdrop\s+(database|schema)\b|\btruncate\s+table\b|\buserdel\b|\bpasswd\b|\bchpasswd\b|\biptables\s+-F|\bnft\s+flush'
+    if (ai_is_danger_cmd($cmd)) {
+        return ['danger', 'Команда может остановить сервер, удалить данные или изменить доступ к нему.'];
+    }
+    if (preg_match('~\brm\s+(-[a-zA-Z]*\s+)*(--no-preserve-root\s+)?(/|/\*|/(etc|var|usr|home|root|boot|bin|lib|opt|srv)/?\*?)(?=\s|$|[;&|)])|\bmkfs|\bdd\b.*\bof=/dev/|>\s*/dev/(sd|nvme|vd|xvd)|\b(shutdown|poweroff|halt|reboot)\b|\binit\s+[06]\b'
+        . '|\b(wipefs|fdisk|parted|sgdisk)\b|:\(\)\s*\{|\b(curl|wget)\b[^|;]*\|\s*(sudo\s+)?(ba|z|da)?sh\b|\bdrop\s+(database|schema)\b|\btruncate\s+table\b|\biptables\s+-F|\bnft\s+flush'
         . '|\bufw\s+(disable|reset)|\bsystemctl\s+(stop|disable|mask)\s+\S*(ssh|sshd|nginx|apache2|httpd|mysql|mariadb|dewiar-panel)|\bchmod\s+(-R\s+)?777\s+/(\s|$)|\bchown\s+-R\s+\S+\s+/(\s|$)|authorized_keys|/etc/sudoers|\bvisudo\b|\bcrontab\s+-r~i', $cmd)) {
         return ['danger', 'Команда может остановить сервер, удалить данные или изменить доступ к нему.'];
     }
     $secret = 'Команда читает файл, в котором могут быть пароли или ключи. Его содержимое уйдёт поставщику ИИ (явные пароли и ключи будут скрыты).';
     $c = (string) preg_replace('~\s(?:[12&]?>\s?/dev/null|2>&1)(?=[\s;|&]|$)~', ' ', ' ' . $cmd); // вывод в никуда ничего не меняет
-    if (preg_match('~[><`\n\r]|\$\(|\$\{|(?<!&)&(?!&)|\bsudo\b|\bsu\b~', $c)) {
-        return ['confirm', 'Команда записывает данные, запускает вложенные команды или работает в фоне.'];
+    $hasRedirect = preg_match('~[<>]~', $c) === 1;
+    if (preg_match('~[`\n\r]|\$\(|\$\{|(?<!&)&(?!&)|\bsudo\b|\bsu\b~', $c)) {
+        return ['confirm', 'Команда запускает непрозрачную вложенную команду, работает в фоне или повышает права.', '', 'uncertain'];
     }
     if (preg_match(AI_SECRET_RE, $c)) {
         return ['confirm', $secret, 'secret'];
@@ -820,17 +1322,35 @@ function ai_classify(string $cmd): array
                 return ['confirm', 'Под шаблон в этом каталоге может попасть файл с паролями или ключами. Его содержимое уйдёт поставщику ИИ.', 'secret'];
             }
         }
+        if ($prog === 'env' && $args !== '') {
+            return ['confirm', 'Команда запускает другую программу через env; её последствия по тексту не определены.', '', 'uncertain'];
+        }
+        if ($prog === 'command' && !preg_match('~^-v\s+\S+$~', $args)) {
+            return ['confirm', 'Команда запускает другую программу через command; её последствия по тексту не определены.', '', 'uncertain'];
+        }
+        if ($prog === 'find' && preg_match('~(?:^|\s)-(?:exec|execdir|ok|okdir)(?:\s|$)~', $args)) {
+            return ['confirm', 'find запускает другую программу; её последствия по тексту не определены.', '', 'uncertain'];
+        }
+        if ($prog === 'awk' && preg_match('~\b(?:system|getline|close)\b|printf? *>~', $args)) {
+            return ['confirm', 'awk запускает другую программу или перенаправляет вывод; последствия по тексту не определены.', '', 'uncertain'];
+        }
         if (isset($limited[$prog])) {
             if (!preg_match($limited[$prog], $args)) {
                 return ['confirm', "«{$prog}» с такими параметрами может изменить состояние сервера или не завершиться сам."];
             }
         } elseif (preg_match('~^php\d\.\d$|^php-fpm[\d.]*$~', $prog)) {
             if (!preg_match('~^(-v|-m|-t|-tt|-i|--version)$~', $args)) {
-                return ['confirm', "«{$prog}» с такими параметрами выполняет код."];
+                return ['confirm', "«{$prog}» с такими параметрами выполняет код.", '', 'uncertain'];
             }
         } elseif (!in_array($prog, $any, true)) {
-            return ['confirm', "«{$prog}» не входит в список команд, которые только читают состояние сервера."];
+            if (in_array($prog, ['mkdir', 'touch', 'cp', 'mv', 'chmod', 'chown', 'chgrp', 'tee', 'service'], true)) {
+                return ['confirm', "«{$prog}» изменяет файлы или состояние сервера."];
+            }
+            return ['confirm', "«{$prog}» не входит в список команд, которые только читают состояние сервера.", '', 'uncertain'];
         }
+    }
+    if ($hasRedirect) {
+        return ['confirm', 'Команда записывает или перенаправляет данные.'];
     }
     return ['read', ''];
 }
@@ -973,6 +1493,10 @@ function ai_write_guard(string $full): string
  */
 function ai_scope(string $cmd): array
 {
+    $classified = ai_classify($cmd);
+    if ($classified[0] === 'danger' || ($classified[2] ?? '') === 'secret') {
+        return ['', $classified[1]];
+    }
     $parts = ai_split($cmd);
     if (!is_array($parts)) {
         return ['', "в команде есть $parts: по тексту не видно, что она сделает"];
@@ -996,8 +1520,8 @@ function ai_scope(string $cmd): array
         $rest = array_values(array_filter($args, function ($a) {
             return $a === '' || $a[0] !== '-';
         }));
-        foreach ($rest as $a) { // ни одна часть команды не должна читать файл с паролями
-            if ($a !== '' && preg_match(AI_SECRET_RE, ai_full_path($cwd, $a))) {
+        foreach (array_slice($argv, 1) as $a) { // ни один аргумент, включая пути в ключах и шаблоны, не должен читать файл с паролями
+            if ($a !== '' && ai_path_is_secret($cwd, $a)) {
                 return ['', 'команда читает файл с паролями или ключами'];
             }
         }
@@ -1152,28 +1676,47 @@ function ai_exec(): void
         echo json_encode(['state' => 'disabled'], $json);
         return;
     }
-    [$level, $why, $kind] = ai_classify($cmd) + [2 => ''];
-    if (!empty($in['dry']) || ($level !== 'read' && empty($in['confirmed']))) {
-        // scope — самый узкий режим вопросов, в котором команду можно выполнить без подтверждения; у опасных и читающих пароли его нет
-        [$scope, $scopeWhy] = $level === 'confirm' && $kind !== 'secret' ? ai_scope($cmd) : ['', $level === 'danger' ? 'опасная команда' : 'команда читает файл с паролями или ключами'];
+    $classification = ai_classify($cmd);
+    [$level, $why, $kind] = $classification + [2 => ''];
+    $uncertain = ($classification[3] ?? '') === 'uncertain';
+    $autonomy = (string) ($in['autonomy'] ?? 'off');
+    if (!isset(AI_AUTONOMY[$autonomy])) {
+        $autonomy = 'off'; // неизвестное значение не даёт прав
+    }
+    // scope — самый узкий режим вопросов, в котором команду можно выполнить без подтверждения; у опасных и читающих пароли его нет
+    [$scope, $scopeWhy] = $level === 'confirm' && $kind !== 'secret' ? ai_scope($cmd) : ['', $level === 'danger' ? 'опасная команда' : 'команда читает файл с паролями или ключами'];
+    if (!empty($in['dry'])) {
         echo json_encode(['state' => $level === 'read' ? 'read' : 'confirm', 'level' => $level, 'why' => $why, 'kind' => $kind, 'scope' => $scope, 'scope_why' => $scopeWhy], $json);
         return;
     }
-    $via = preg_match('~^(mode:(services|most)|remembered)$~', (string) ($in['via'] ?? '')) ? (string) $in['via'] : 'confirmed'; // кто разрешил: человек сейчас, человек раньше в диалоге или выбранный им режим
+    $confirmed = !empty($in['confirmed']);
+    // Автоприменение действует только на первый запрос без подтверждения: решение человека всегда важнее
+    $autoByAutonomy = !$confirmed && $level !== 'read'
+        && ($autonomy === 'all_danger' || ($autonomy === 'all' && $level === 'confirm' && $kind !== 'secret' && !$uncertain));
+    if ($level !== 'read' && !$confirmed && !$autoByAutonomy) {
+        echo json_encode(['state' => 'confirm', 'level' => $level, 'why' => $why, 'kind' => $kind, 'scope' => $scope, 'scope_why' => $scopeWhy], $json);
+        return;
+    }
+    if ($autoByAutonomy) {
+        $via = 'autonomy:' . $autonomy;
+    } elseif ($level === 'read') {
+        $via = $autonomy !== 'off' && !$confirmed ? 'autonomy:' . $autonomy : 'auto';
+    } else {
+        $via = preg_match('~^(mode:(services|most)|remembered)$~', (string) ($in['via'] ?? '')) ? (string) $in['via'] : 'confirmed'; // кто разрешил: человек сейчас, человек раньше в диалоге или выбранный им режим
+    }
     if ($level !== 'read' && strpos($via, 'mode:') === 0) { // режим не доверяем панели на слово: команда должна сама подходить под него
-        [$scope] = $level === 'confirm' && $kind !== 'secret' ? ai_scope($cmd) : [''];
         if ($scope === '' || AI_MODES[$scope] > AI_MODES[substr($via, 5)]) {
             echo json_encode(['state' => 'confirm', 'level' => $level, 'why' => $why, 'kind' => $kind, 'scope' => $scope, 'scope_why' => 'режим эту команду не пропускает'], $json);
             return;
         }
     }
-    @file_put_contents(AI_LOG, date('c') . "\t" . ($level === 'read' ? 'auto' : $via) . "\t" . mb_substr((string) ($in['user'] ?? '-'), 0, 40) . "\t" . str_replace(["\n", "\r"], ' ', $cmd) . "\n", FILE_APPEND | LOCK_EX);
+    @file_put_contents(AI_LOG, date('c') . "\t" . $via . "\t" . mb_substr((string) ($in['user'] ?? '-'), 0, 40) . "\t" . str_replace(["\n", "\r"], ' ', $cmd) . "\n", FILE_APPEND | LOCK_EX);
     @chmod(AI_LOG, 0600);
     $start = microtime(true);
     $p = proc_open(['timeout', '-k', '5', '90', 'bash', '-c', $cmd], [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, '/root',
         ['PATH' => (string) getenv('PATH'), 'HOME' => '/root', 'LANG' => 'C.UTF-8', 'TERM' => 'dumb', 'PAGER' => 'cat', 'SYSTEMD_PAGER' => '', 'DEBIAN_FRONTEND' => 'noninteractive', 'GIT_TERMINAL_PROMPT' => '0']);
     if (!is_resource($p)) {
-        echo json_encode(['state' => 'ran', 'rc' => 127, 'output' => 'Не удалось запустить команду.', 'level' => $level], $json);
+        echo json_encode(['state' => 'ran', 'rc' => 127, 'output' => 'Не удалось запустить команду.', 'level' => $level, 'via' => $via], $json);
         return;
     }
     $out = (string) stream_get_contents($pipes[1], 400000);
@@ -1186,7 +1729,7 @@ function ai_exec(): void
     if ($rc === 124 || $rc === 137) {
         $out .= ($out !== '' ? "\n" : '') . '[команда остановлена: не завершилась за 90 секунд]';
     }
-    echo json_encode(['state' => 'ran', 'rc' => $rc, 'output' => $out === '' ? '(пустой вывод)' : $out, 'level' => $level, 'sec' => round(microtime(true) - $start, 1)], $json);
+    echo json_encode(['state' => 'ran', 'rc' => $rc, 'output' => $out === '' ? '(пустой вывод)' : $out, 'level' => $level, 'via' => $via, 'sec' => round(microtime(true) - $start, 1)], $json);
 }
 
 /* ---------- Связь с центром (лицензия, обращения): напрямую, а при неудаче через прокси ---------- */

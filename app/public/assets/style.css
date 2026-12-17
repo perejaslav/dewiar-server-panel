@@ -1361,3 +1361,23 @@ main:has(> .screen) { min-width: 0; }
   .ai-mode-list { right: 0; width: auto; }
   .ai-mode-item { flex-direction: column; }
 }
+
+/* ИИ-помощник: автоприменение команд в выбранном диалоге */
+.ai-autonomy { position: static; }
+.ai-autonomy summary { list-style: none; }
+.ai-autonomy summary::-webkit-details-marker { display: none; }
+.ai-autonomy[open] > summary, .ai-autonomy-all > summary, .ai-autonomy-all_danger > summary { box-shadow: var(--up), inset 0 0 0 1.5px var(--hot); }
+.ai-autonomy-panel { position: absolute; left: 0; top: calc(100% + 8px); z-index: 7; width: min(460px, 100%); padding: 14px; background: var(--bg); border-radius: 16px; box-shadow: var(--up); display: grid; gap: 12px; }
+.ai-autonomy-panel p { margin: 0; font-size: .9rem; line-height: 1.45; }
+.ai-autonomy-warn { color: var(--muted); font-size: .85rem !important; }
+.ai-autonomy-foot { color: var(--muted); font-size: .83rem !important; }
+.ai-autonomy-form { display: grid; gap: 10px; margin: 0; padding: 12px; border-radius: 12px; box-shadow: var(--down); }
+.ai-autonomy-form label { display: block; margin: 0; font-size: .88rem; }
+.ai-autonomy-form input[type=password] { display: block; width: 100%; margin-top: 4px; }
+.ai-autonomy-form .ai-autonomy-check { display: flex; align-items: flex-start; gap: 8px; color: var(--text); line-height: 1.4; cursor: pointer; }
+.ai-autonomy-form .ai-autonomy-check input { margin-top: 3px; flex: none; }
+.ai-autonomy-panel .ai-del { display: block; }
+.ai-autonomy-panel .ai-del .btn { width: 100%; }
+@media (max-width: 700px) {
+  .ai-autonomy-panel { right: 0; width: auto; }
+}
