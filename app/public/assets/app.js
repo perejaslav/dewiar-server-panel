@@ -12,6 +12,26 @@
   var done = false;
   var success = false;
 
+  /* Сворачивание бокового меню */
+  var sideBtn = document.getElementById('side-toggle');
+  if (sideBtn) {
+    var sideRoot = document.documentElement;
+    var syncSide = function () {
+      var collapsed = sideRoot.getAttribute('data-side') === 'collapsed';
+      var label = collapsed ? 'Развернуть меню' : 'Свернуть меню';
+      sideBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      sideBtn.setAttribute('aria-label', label);
+      sideBtn.setAttribute('title', label);
+    };
+    syncSide();
+    sideBtn.addEventListener('click', function () {
+      var collapsed = sideRoot.getAttribute('data-side') !== 'collapsed';
+      sideRoot.setAttribute('data-side', collapsed ? 'collapsed' : 'expanded');
+      try { localStorage.setItem('dsp-side', collapsed ? 'collapsed' : 'expanded'); } catch (e) {}
+      syncSide();
+    });
+  }
+
   /* Действия с подтверждением */
   document.addEventListener('click', function (ev) {
     var b = ev.target.closest('button[data-action]');

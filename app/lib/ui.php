@@ -184,11 +184,14 @@ function layout(string $title, string $active, string $body, string $intro = '')
 <body data-version="<?= e(DSP_VERSION) ?>">
 <?= icon_defs() ?>
 <aside class="side">
-  <div class="brand"><?= brand_logo() ?><span>Dewiar Panel<small><a href="?p=settings#update" title="Обновление панели">версия <?= DSP_VERSION ?></a><?= license_ok() ? ' · <a href="?p=settings#license" title="Лицензия действует">лицензия</a>' : '' ?></small></span></div>
+  <div class="side-head">
+    <div class="brand"><?= brand_logo() ?><span>Dewiar Panel<small><a href="?p=settings#update" title="Обновление панели">версия <?= DSP_VERSION ?></a><?= license_ok() ? ' · <a href="?p=settings#license" title="Лицензия действует">лицензия</a>' : '' ?></small></span></div>
+    <button class="btn icon-btn side-toggle" type="button" id="side-toggle" aria-controls="side-nav" aria-expanded="true" aria-label="Свернуть меню" title="Свернуть меню"><?= icon('panel', 'teal', 20) ?></button>
+  </div>
   <button class="search-open" type="button" id="search-open"><?= icon('search', 'teal', 18) ?><span>Поиск</span><kbd>Ctrl K</kbd></button>
-  <nav>
+  <nav id="side-nav">
     <?php foreach ($groups as $k => $grp): ?>
-      <a href="<?= tab_url((string) array_key_first($grp[3])) ?>"<?= $k === $activeGroup ? ' class="on" aria-current="page"' : '' ?>><?= icon($grp[1], $grp[2], 22) ?><?= e($grp[0]) ?></a>
+      <a href="<?= tab_url((string) array_key_first($grp[3])) ?>" title="<?= e($grp[0]) ?>" aria-label="<?= e($grp[0]) ?>"<?= $k === $activeGroup ? ' class="on" aria-current="page"' : '' ?>><?= icon($grp[1], $grp[2], 22) ?><span class="nav-label"><?= e($grp[0]) ?></span></a>
     <?php endforeach; ?>
   </nav>
   <?php $fbFrom = e(rawurlencode(substr((string) preg_replace('/[^a-z0-9_]/i', '', (string) ($_GET['p'] ?? 'overview')), 0, 30))); $fbNew = fb_unread(); ?>

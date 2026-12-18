@@ -16,3 +16,10 @@
   apply();
   if (pref === 'auto' && system && system.addEventListener) system.addEventListener('change', apply);
 })();
+
+// Свёрнутое боковое меню: состояние хранится в браузере и ставится до отрисовки, чтобы не было скачка.
+(function () {
+  try {
+    if (localStorage.getItem('dsp-side') === 'collapsed') document.documentElement.setAttribute('data-side', 'collapsed');
+  } catch (e) { /* хранилище браузера закрыто: меню остаётся развёрнутым */ }
+})();

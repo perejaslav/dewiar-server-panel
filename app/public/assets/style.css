@@ -34,6 +34,7 @@
   --term-text: #dfe6f5; --term-soft: #c9d3ea; --term-dim: #9aa7c4; --term-out: #aab6d3; --term-sum: #8fa0c4; --term-good: #5eead4; --term-bad: #ff9db0;
   /* Форма */
   --radius: 20px;
+  --side-w: 250px;
   --up: 7px 7px 16px var(--lo), -7px -7px 16px var(--hi);
   --up-sm: 4px 4px 9px var(--lo), -4px -4px 9px var(--hi);
   --down: inset 3px 3px 7px var(--lo), inset -3px -3px 7px var(--hi);
@@ -63,7 +64,7 @@ html { font-size: 15px; }
 body {
   margin: 0; background: var(--bg); color: var(--text);
   font-family: "Inter", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
-  line-height: 1.45; display: grid; grid-template-columns: 250px 1fr; min-height: 100vh;
+  line-height: 1.45; display: grid; grid-template-columns: var(--side-w) 1fr; min-height: 100vh; transition: grid-template-columns .18s ease;
 }
 a { color: var(--accent-ink); text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -78,6 +79,11 @@ code, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; 
 
 /* Боковое меню */
 .side { padding: 20px 18px 16px; display: flex; flex-direction: column; gap: 12px; position: sticky; top: 0; height: 100vh; }
+.side-head { display: flex; align-items: center; gap: 8px; }
+.side-head .brand { flex: 1; min-width: 0; }
+.brand > span { min-width: 0; }
+.side-toggle { flex: none; }
+.side-toggle .ico { transition: transform .18s ease; }
 .brand { font-weight: 700; display: flex; align-items: center; gap: 12px; letter-spacing: -0.01em; font-size: 1.05rem; }
 /* Скругление повторяет скругление самого знака (5,5 из 24), чтобы тень шла ровно по его краю и углы не обрезались */
 .brand-mark { width: 38px; height: 38px; border-radius: 22.92%; box-shadow: var(--up-sm); flex: none; display: block; }
@@ -335,8 +341,10 @@ dialog pre { box-shadow: var(--down); border-radius: 14px; padding: 12px; max-he
 .login { padding: 32px; width: min(380px, 92vw); display: flex; flex-direction: column; gap: 18px; }
 
 @media (max-width: 860px) {
-  body { grid-template-columns: 1fr; }
+  body { grid-template-columns: 1fr; transition: none; }
   .side { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 14px; padding: 16px; }
+  .side-head { flex: none; }
+  .side-toggle { display: none; }
   .side nav { flex-direction: row; flex-wrap: wrap; }
   .side nav { flex: 1 1 100%; min-width: 0; } /* меню занимает строку целиком и переносится, а не распирает страницу */
   main { min-width: 0; }
@@ -345,7 +353,7 @@ dialog pre { box-shadow: var(--down); border-radius: 14px; padding: 12px; max-he
   main { padding: 16px 16px 40px; }
   .cards, .charts { grid-template-columns: 1fr; }
 }
-@media (prefers-reduced-motion: reduce) { .btn, .tile-ico { transition: none; } .tile:hover .tile-ico { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .btn, .tile-ico, body, .side-toggle .ico { transition: none; } .tile:hover .tile-ico { transform: none; } }
 
 /* Скрытое остаётся скрытым, даже если у элемента задан свой display */
 [hidden] { display: none !important; }
@@ -1379,4 +1387,24 @@ main:has(> .screen) { min-width: 0; }
 .ai-autonomy-panel .ai-del .btn { width: 100%; }
 @media (max-width: 700px) {
   .ai-autonomy-panel { right: 0; width: auto; }
+}
+
+/* Свёрнутое боковое меню: узкая полоса с иконками (только на десктопе) */
+@media (min-width: 861px) {
+  :root[data-side="collapsed"] { --side-w: 76px; }
+  :root[data-side="collapsed"] .side { padding: 20px 10px 16px; }
+  :root[data-side="collapsed"] .side-head { flex-direction: column; gap: 10px; }
+  :root[data-side="collapsed"] .side-head .brand { flex: none; justify-content: center; }
+  :root[data-side="collapsed"] .brand > span,
+  :root[data-side="collapsed"] .search-open > span,
+  :root[data-side="collapsed"] .search-open kbd,
+  :root[data-side="collapsed"] .nav-label,
+  :root[data-side="collapsed"] .user-name,
+  :root[data-side="collapsed"] .fb-new { display: none; }
+  :root[data-side="collapsed"] .side-toggle .ico { transform: rotate(180deg); }
+  :root[data-side="collapsed"] .search-open { justify-content: center; padding: 8px; }
+  :root[data-side="collapsed"] .side nav { margin: 0; padding: 4px 0; }
+  :root[data-side="collapsed"] .side nav a { justify-content: center; padding: 9px 0; gap: 0; }
+  :root[data-side="collapsed"] .side-tools { flex-direction: column; gap: 8px; }
+  :root[data-side="collapsed"] .user { flex-direction: column; align-items: center; gap: 8px; padding: 9px 6px; }
 }
